@@ -2299,8 +2299,13 @@ void main() {
         final orphanThumb = photoPaths.thumbnailFile('deleted-piece', 'gone')
           ..writeAsBytesSync([7, 8]);
 
+        final sweepDone = Completer<void>();
         final sweeper = OrphanPhotoSweeper(
           telemetry: TelemetryService(isFirebaseReady: () => false),
+          deleteDirectory: (dir) async {
+            await dir.delete(recursive: false);
+            if (!sweepDone.isCompleted) sweepDone.complete();
+          },
         );
         final health = PhotoHealthService(
           isFirebaseReady: () => false,
@@ -2343,6 +2348,7 @@ void main() {
         addTearDown(container.dispose);
 
         container.read(syncStateProvider);
+        await sweepDone.future.timeout(const Duration(seconds: 5));
         await _settle();
 
         final prefs = await SharedPreferences.getInstance();
