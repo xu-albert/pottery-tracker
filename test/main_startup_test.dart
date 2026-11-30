@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -674,6 +675,65 @@ void main() {
             if (docs.existsSync()) docs.deleteSync(recursive: true);
           }
         }
+      },
+    );
+
+    test(
+      'aborts in-flight startup sweep if a local wipe begins mid-sweep',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync(
+          'startup_sweep_abort_',
+        );
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final orphan1 = File('${docs.path}/photos/p1/a.jpg')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([1]);
+        final orphan2 = File('${docs.path}/photos/p2/b.jpg')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([2]);
+
+        final deleteStarted = Completer<void>();
+        final releaseDelete = Completer<void>();
+        var deleteCalls = 0;
+
+        final sweeper = OrphanPhotoSweeper(
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          deleteFile: (file) async {
+            deleteCalls++;
+            if (!deleteStarted.isCompleted) {
+              deleteStarted.complete();
+              await releaseDelete.future;
+            }
+            await file.delete();
+          },
+        );
+
+        final sweepFuture = sweepStartupOrphanPhotos(
+          db: db,
+          photoPaths: PhotoPaths(docs.path),
+          prefs: prefs,
+          sweeper: sweeper,
+          currentUid: () => null,
+        );
+        await deleteStarted.future;
+
+        await prefs.setBool(SyncNotifier.pendingWipeKey, true);
+        releaseDelete.complete();
+
+        final result = await sweepFuture;
+        expect(result.skipped, isTrue);
+        expect(deleteCalls, 1);
+        expect(
+          orphan1.existsSync() || orphan2.existsSync(),
+          isTrue,
+        );
       },
     );
   });

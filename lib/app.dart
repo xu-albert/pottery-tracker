@@ -45,18 +45,21 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
   Future<void> _retryPendingOrphanSweep() async {
     final sweeper = ref.read(orphanPhotoSweeperProvider);
     if (!sweeper.hasPendingCleanup) return;
-    if (ref.read(deviceLockedProvider)) return;
+    if (sweeper.isPaused || ref.read(deviceLockedProvider)) return;
     final photoPaths = ref.read(photoPathsProvider);
     if (photoPaths.documentsPath == null) return;
     final prefs = await SharedPreferences.getInstance();
-    if (!mounted || ref.read(deviceLockedProvider)) return;
-    if (prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true) {
-      return;
-    }
+    bool shouldAbort() =>
+        !mounted ||
+        sweeper.isPaused ||
+        ref.read(deviceLockedProvider) ||
+        prefs.getBool(SyncNotifier.pendingWipeKey) == true ||
+        prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true;
+    if (shouldAbort()) return;
     await sweeper.sweep(
       db: ref.read(databaseProvider),
       photoPaths: photoPaths,
-      shouldAbort: () => !mounted || ref.read(deviceLockedProvider),
+      shouldAbort: shouldAbort,
     );
   }
 

@@ -305,40 +305,41 @@ Future<OrphanSweepResult> sweepStartupOrphanPhotos({
   OrphanPhotoSweeper? sweeper,
   String? Function()? currentUid,
 }) {
-  if (prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true) {
-    return Future.value(const OrphanSweepResult(skipped: true));
-  }
-  final pendingWipe = prefs.getBool(SyncNotifier.pendingWipeKey) ?? false;
-  if (pendingWipe) {
-    return Future.value(const OrphanSweepResult(skipped: true));
+  bool shouldAbort() {
+    if (prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true) {
+      return true;
+    }
+    if (prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+      return true;
+    }
+
+    String? uid;
+    try {
+      uid = currentUid != null
+          ? currentUid()
+          : (Firebase.apps.isNotEmpty
+                ? FirebaseAuth.instance.currentUser?.uid
+                : null);
+    } catch (_) {
+      uid = null;
+    }
+
+    final localOwner = prefs.getString(SyncService.localDataOwnerKey);
+    final deviceContested =
+        prefs.getBool(SyncService.deviceContestedKey) ?? false;
+    final hasUid = uid != null && uid.isNotEmpty;
+    final hasLocalOwner = localOwner != null && localOwner.isNotEmpty;
+    return hasUid ? (hasLocalOwner && localOwner != uid) : deviceContested;
   }
 
-  String? uid;
-  try {
-    uid = currentUid != null
-        ? currentUid()
-        : (Firebase.apps.isNotEmpty
-              ? FirebaseAuth.instance.currentUser?.uid
-              : null);
-  } catch (_) {
-    uid = null;
-  }
-
-  final localOwner = prefs.getString(SyncService.localDataOwnerKey);
-  final deviceContested =
-      prefs.getBool(SyncService.deviceContestedKey) ?? false;
-  final hasUid = uid != null && uid.isNotEmpty;
-  final hasLocalOwner = localOwner != null && localOwner.isNotEmpty;
-  final isLocked = hasUid
-      ? (hasLocalOwner && localOwner != uid)
-      : deviceContested;
-  if (isLocked) {
+  if (shouldAbort()) {
     return Future.value(const OrphanSweepResult(skipped: true));
   }
 
   return (sweeper ?? OrphanPhotoSweeper.shared).sweep(
     db: db,
     photoPaths: photoPaths,
+    shouldAbort: shouldAbort,
   );
 }
 

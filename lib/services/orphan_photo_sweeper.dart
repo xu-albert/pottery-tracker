@@ -162,18 +162,61 @@ class OrphanPhotoSweeper {
   final Future<void> Function(File file) _deleteFile;
   final Future<void> Function(Directory directory) _deleteDirectory;
 
-  Future<void> _tail = Future<void>.value();
+  Future<void>? _activeSweep;
   bool _hasPendingCleanup = false;
+  int _cleanupVersion = 0;
+  int _pauseCount = 0;
 
   /// True when a local photo file deletion or previous sweep encountered a
   /// failure and should be retried on the next opportunity (e.g., app resume,
   /// post-sync, or startup).
   bool get hasPendingCleanup => _hasPendingCleanup;
 
+  /// True while a destructive local operation (such as a local-data wipe) has
+  /// paused orphan sweeps.
+  bool get isPaused => _pauseCount > 0;
+
   /// Marks that local photo cleanup failed and should be retried on the next
   /// sweep opportunity.
   void markPendingCleanup() {
+    _cleanupVersion++;
     _hasPendingCleanup = true;
+  }
+
+  /// Clears [hasPendingCleanup] once a full local-photo wipe removes
+  /// `Documents/photos/`.
+  void clearPendingCleanup() {
+    _hasPendingCleanup = false;
+  }
+
+  /// Pauses new orphan sweeps, signals any in-flight sweep to abort at its next
+  /// checkpoint, waits for it to unwind, runs [action], and resumes sweeps
+  /// afterwards.
+  Future<T> pauseDuring<T>(Future<T> Function() action) async {
+    _pauseCount++;
+    try {
+      final active = _activeSweep;
+      if (active != null) {
+        await active;
+      }
+      return await action();
+    } finally {
+      _pauseCount--;
+    }
+  }
+
+  bool _shouldStop(bool Function()? shouldAbort) =>
+      _pauseCount > 0 || shouldAbort?.call() == true;
+
+  void _recordSweepOutcome({
+    required int startedVersion,
+    required int failedDeletes,
+  }) {
+    if (failedDeletes > 0) {
+      _hasPendingCleanup = true;
+    } else if (_cleanupVersion == startedVersion) {
+      _hasPendingCleanup = false;
+    }
   }
 
   static Future<void> _defaultDeleteFile(File file) => file.delete();
@@ -189,8 +232,12 @@ class OrphanPhotoSweeper {
     required PhotoPaths photoPaths,
     bool Function()? shouldAbort,
   }) {
+    if (_pauseCount > 0) {
+      return Future.value(const OrphanSweepResult(skipped: true));
+    }
     final completer = Completer<OrphanSweepResult>();
-    _tail = _tail.then((_) async {
+    final previous = _activeSweep;
+    Future<void> run() async {
       OrphanSweepResult result;
       try {
         result = await _runSweep(
@@ -207,7 +254,16 @@ class OrphanPhotoSweeper {
         result = const OrphanSweepResult(failedDeletes: 1);
       }
       completer.complete(result);
-    });
+    }
+
+    late final Future<void> current;
+    current = (previous == null ? run() : previous.then((_) => run()))
+        .whenComplete(() {
+          if (identical(_activeSweep, current)) {
+            _activeSweep = null;
+          }
+        });
+    _activeSweep = current;
     return completer.future;
   }
 
@@ -216,11 +272,12 @@ class OrphanPhotoSweeper {
     required PhotoPaths photoPaths,
     bool Function()? shouldAbort,
   }) async {
+    final startedVersion = _cleanupVersion;
     final docsPath = photoPaths.documentsPath;
     if (docsPath == null || docsPath.isEmpty) {
       return const OrphanSweepResult(skipped: true);
     }
-    if (shouldAbort?.call() == true) {
+    if (_shouldStop(shouldAbort)) {
       return const OrphanSweepResult(skipped: true);
     }
 
@@ -229,8 +286,11 @@ class OrphanPhotoSweeper {
       photosRootPath,
       followLinks: false,
     );
+    if (_shouldStop(shouldAbort)) {
+      return const OrphanSweepResult(skipped: true);
+    }
     if (rootType == FileSystemEntityType.notFound) {
-      _hasPendingCleanup = false;
+      _recordSweepOutcome(startedVersion: startedVersion, failedDeletes: 0);
       return const OrphanSweepResult();
     }
     if (rootType != FileSystemEntityType.directory) {
@@ -246,7 +306,7 @@ class OrphanPhotoSweeper {
     // never following symlinks).
     try {
       await for (final entity in photosRoot.list(followLinks: false)) {
-        if (shouldAbort?.call() == true) {
+        if (_shouldStop(shouldAbort)) {
           return const OrphanSweepResult(skipped: true);
         }
         if (entity is! Directory) {
@@ -270,6 +330,9 @@ class OrphanPhotoSweeper {
         var hasUnmanagedEntry = false;
         try {
           await for (final child in entity.list(followLinks: false)) {
+            if (_shouldStop(shouldAbort)) {
+              return const OrphanSweepResult(skipped: true);
+            }
             if (child is! File) {
               // Preserve nested subdirectories and symlinks untouched.
               hasUnmanagedEntry = true;
@@ -311,7 +374,10 @@ class OrphanPhotoSweeper {
         );
       }
     } on PathNotFoundException {
-      _hasPendingCleanup = false;
+      if (_shouldStop(shouldAbort)) {
+        return const OrphanSweepResult(skipped: true);
+      }
+      _recordSweepOutcome(startedVersion: startedVersion, failedDeletes: 0);
       return const OrphanSweepResult();
     } catch (e) {
       debugPrint('OrphanPhotoSweeper: could not list photos root: $e');
@@ -322,15 +388,22 @@ class OrphanPhotoSweeper {
       return const OrphanSweepResult(failedDeletes: 1);
     }
 
+    if (_shouldStop(shouldAbort)) {
+      return const OrphanSweepResult(skipped: true);
+    }
+
     if (scannedDirs.isEmpty) {
-      _hasPendingCleanup = failedDeletes > 0;
+      _recordSweepOutcome(
+        startedVersion: startedVersion,
+        failedDeletes: failedDeletes,
+      );
       return OrphanSweepResult(failedDeletes: failedDeletes);
     }
 
     // Phase 2: Snapshot in-flight captures *before* reading SQLite.
     final inFlight = inFlightTracker.snapshot();
 
-    if (shouldAbort?.call() == true) {
+    if (_shouldStop(shouldAbort)) {
       return const OrphanSweepResult(skipped: true);
     }
 
@@ -347,7 +420,7 @@ class OrphanPhotoSweeper {
       return OrphanSweepResult(failedDeletes: failedDeletes + 1);
     }
 
-    if (shouldAbort?.call() == true) {
+    if (_shouldStop(shouldAbort)) {
       return const OrphanSweepResult(skipped: true);
     }
 
@@ -379,20 +452,29 @@ class OrphanPhotoSweeper {
     var deletedFiles = 0;
     var deletedDirectories = 0;
 
-    for (final pieceDir in scannedDirs) {
-      if (shouldAbort?.call() == true) {
+    OrphanSweepResult abortPhase4() {
+      if (_pauseCount == 0 || failedDeletes > 0) {
         _hasPendingCleanup = true;
-        return OrphanSweepResult(
-          deletedFiles: deletedFiles,
-          deletedDirectories: deletedDirectories,
-          failedDeletes: failedDeletes,
-          skipped: true,
-        );
+      }
+      return OrphanSweepResult(
+        deletedFiles: deletedFiles,
+        deletedDirectories: deletedDirectories,
+        failedDeletes: failedDeletes,
+        skipped: true,
+      );
+    }
+
+    for (final pieceDir in scannedDirs) {
+      if (_shouldStop(shouldAbort)) {
+        return abortPhase4();
       }
 
       var keptAny = pieceDir.hasUnmanagedEntry;
 
       for (final candidate in pieceDir.candidates) {
+        if (_shouldStop(shouldAbort)) {
+          return abortPhase4();
+        }
         if (activeRelativePaths.contains(candidate.relativePath) ||
             inFlight.relativePaths.contains(candidate.relativePath)) {
           keptAny = true;
@@ -422,6 +504,9 @@ class OrphanPhotoSweeper {
           !activePieceIds.contains(pieceDir.pieceId) &&
           !inFlight.pieceIds.contains(pieceDir.pieceId) &&
           !inFlightTracker.isPieceProtected(pieceDir.pieceId)) {
+        if (_shouldStop(shouldAbort)) {
+          return abortPhase4();
+        }
         try {
           await _deleteDirectory(pieceDir.directory);
           deletedDirectories++;
@@ -448,7 +533,10 @@ class OrphanPhotoSweeper {
       }
     }
 
-    _hasPendingCleanup = failedDeletes > 0;
+    _recordSweepOutcome(
+      startedVersion: startedVersion,
+      failedDeletes: failedDeletes,
+    );
 
     if (deletedFiles > 0 || deletedDirectories > 0 || failedDeletes > 0) {
       unawaited(

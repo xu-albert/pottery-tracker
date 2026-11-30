@@ -104,6 +104,7 @@ class SyncService {
 
   final CompressFunction _compress;
   final TelemetryService _telemetry;
+  final OrphanPhotoSweeper _orphanSweeper;
 
   SyncService(
     AppDatabase db,
@@ -115,6 +116,7 @@ class SyncService {
     PhotoPaths? photoPaths,
     CompressFunction? compress,
     TelemetryService? telemetry,
+    OrphanPhotoSweeper? orphanSweeper,
   }) : this._(
          db,
          firestore,
@@ -125,6 +127,7 @@ class SyncService {
          photoPaths,
          compress ?? FlutterImageCompress.compressWithList,
          telemetry ?? TelemetryService(),
+         orphanSweeper ?? OrphanPhotoSweeper.shared,
        );
 
   SyncService._(
@@ -137,6 +140,7 @@ class SyncService {
     this._photoPaths,
     this._compress,
     this._telemetry,
+    this._orphanSweeper,
   ) : _trigger = trigger ?? SyncTrigger(_queue);
 
   Future<PhotoPaths> _resolvePhotoPaths() async {
@@ -282,7 +286,9 @@ class SyncService {
   /// The SQLCipher key is rotated here too — see [_rotateDatabaseKey] — so
   /// the leaving user's transfer passphrase, whose backup file a phone backup
   /// may have kept, unwraps nothing the next person on this device makes.
-  Future<void> deleteLocalData() async {
+  Future<void> deleteLocalData() => _orphanSweeper.pauseDuring(_deleteLocalData);
+
+  Future<void> _deleteLocalData() async {
     debugPrint('SyncService: deleting all local data');
 
     await _db.transaction(() async {
@@ -315,6 +321,9 @@ class SyncService {
     final rotationFailure = await _rotateDatabaseKey();
 
     final photoFailure = await _deleteLocalPhotoFiles();
+    if (photoFailure == null) {
+      _orphanSweeper.clearPendingCleanup();
+    }
     await _clearSyncWatermarks();
     final transferFailure = await _deleteTransferKeyBackup();
 
