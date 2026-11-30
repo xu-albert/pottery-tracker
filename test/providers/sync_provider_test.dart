@@ -483,9 +483,9 @@ void main() {
     test(
       'retries up to 3 times on failure, then keeps entry in queue',
       () async {
-        final s = _setup(auth: _signedIn);
+        final s = _setup(auth: _signedIn, clock: _StubSyncClock());
         addTearDown(s.container.dispose);
-        await Future<void>.delayed(Duration.zero);
+        await _settle();
 
         final entry = SyncQueueEntry(
           operation: SyncOperation.pushPiece,
@@ -516,9 +516,9 @@ void main() {
     );
 
     test('succeeds on second attempt and removes entry', () async {
-      final s = _setup(auth: _signedIn);
+      final s = _setup(auth: _signedIn, clock: _StubSyncClock());
       addTearDown(s.container.dispose);
-      await Future<void>.delayed(Duration.zero);
+      await _settle();
 
       final entry = SyncQueueEntry(
         operation: SyncOperation.pushPiece,
