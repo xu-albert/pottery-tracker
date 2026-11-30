@@ -286,7 +286,8 @@ class SyncService {
   /// The SQLCipher key is rotated here too — see [_rotateDatabaseKey] — so
   /// the leaving user's transfer passphrase, whose backup file a phone backup
   /// may have kept, unwraps nothing the next person on this device makes.
-  Future<void> deleteLocalData() => _orphanSweeper.pauseDuring(_deleteLocalData);
+  Future<void> deleteLocalData() =>
+      _orphanSweeper.pauseDuring(_deleteLocalData);
 
   Future<void> _deleteLocalData() async {
     debugPrint('SyncService: deleting all local data');

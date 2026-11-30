@@ -1157,7 +1157,9 @@ class SyncNotifier extends StateNotifier<SyncState> {
         if (_syncing) {
           _staleSyncInFlight = true;
           _publishStaleSyncBlockingWipe(true);
-          unawaited(_telemetry.logBreadcrumb('sync.wipe_delayed_by_stale_sync'));
+          unawaited(
+            _telemetry.logBreadcrumb('sync.wipe_delayed_by_stale_sync'),
+          );
         }
 
         await _wipeLocalData();

@@ -730,10 +730,7 @@ void main() {
         final result = await sweepFuture;
         expect(result.skipped, isTrue);
         expect(deleteCalls, 1);
-        expect(
-          orphan1.existsSync() || orphan2.existsSync(),
-          isTrue,
-        );
+        expect(orphan1.existsSync() || orphan2.existsSync(), isTrue);
       },
     );
   });

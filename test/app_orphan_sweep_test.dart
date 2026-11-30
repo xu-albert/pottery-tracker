@@ -116,104 +116,109 @@ void main() {
     );
   }
 
-  testWidgets(
-    'PotteryTrackerApp resumes pending orphan cleanup after a failed '
-    'deletePhoto while keeping active photos intact',
-    (tester) async {
-      final sweeper = OrphanPhotoSweeper(telemetry: telemetry);
-      final now = DateTime.utc(2026, 9, 9, 10);
+  testWidgets('PotteryTrackerApp resumes pending orphan cleanup after a failed '
+      'deletePhoto while keeping active photos intact', (tester) async {
+    final sweeper = OrphanPhotoSweeper(telemetry: telemetry);
+    final now = DateTime.utc(2026, 9, 9, 10);
 
-      late File leakedMain;
-      late File deletedThumb;
-      late File activeMain;
-      late File activeThumb;
+    late File leakedMain;
+    late File deletedThumb;
+    late File activeMain;
+    late File activeThumb;
 
-      await tester.runAsync(() async {
-        await db.piecesDao.insertPiece(
-          PiecesCompanion.insert(id: 'active-piece', createdAt: now, updatedAt: now),
-        );
-        await db.photosDao.insertPhoto(
-          PhotosCompanion.insert(
-            id: 'keep-1',
-            pieceId: 'active-piece',
-            localPath: PhotoPaths.relativeMainPath('active-piece', 'keep-1'),
-            dateTaken: now,
-            createdAt: now,
-          ),
-        );
-        activeMain = writePhoto('active-piece', 'keep-1.jpg');
-        activeThumb = writePhoto('active-piece', 'keep-1_thumb.jpg');
-
-        await db.piecesDao.insertPiece(
-          PiecesCompanion.insert(id: 'deleted-piece', createdAt: now, updatedAt: now),
-        );
-        await db.photosDao.insertPhoto(
-          PhotosCompanion.insert(
-            id: 'gone-1',
-            pieceId: 'deleted-piece',
-            localPath: PhotoPaths.relativeMainPath('deleted-piece', 'gone-1'),
-            dateTaken: now,
-            createdAt: now,
-          ),
-        );
-        leakedMain = writePhoto('deleted-piece', 'gone-1.jpg');
-        deletedThumb = writePhoto('deleted-piece', 'gone-1_thumb.jpg');
-
-        final imageService = ImageService(
-          deleteFile: (file) async {
-            if (p.basename(file.path) == 'gone-1.jpg') {
-              throw const FileSystemException('transient file lock');
-            }
-            await file.delete();
-          },
-          telemetry: telemetry,
-          inFlightTracker: sweeper.inFlightTracker,
-          onCleanupFailed: sweeper.markPendingCleanup,
-        );
-
-        final writer = PieceWriter(
-          piecesDao: db.piecesDao,
-          photosDao: db.photosDao,
-          imageService: imageService,
-          syncTrigger: SyncTrigger(SyncQueue()),
-          inFlightTracker: sweeper.inFlightTracker,
-          onCleanupFailed: sweeper.markPendingCleanup,
-          telemetry: telemetry,
-        );
-
-        await writer.deletePhoto(
-          pieceId: 'deleted-piece',
-          photoId: 'gone-1',
-          coverPhotoId: 'gone-1',
-        );
-      });
-
-      expect(deletedThumb.existsSync(), isFalse);
-      expect(leakedMain.existsSync(), isTrue);
-      expect(sweeper.hasPendingCleanup, isTrue);
-
-      await tester.pumpWidget(buildApp(sweeper: sweeper));
-      await tester.pump();
-
-      await tester.runAsync(() async {
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.resumed,
-        );
-        await waitUntil(() => !leakedMain.existsSync() && !sweeper.hasPendingCleanup);
-      });
-
-      expect(leakedMain.existsSync(), isFalse);
-      expect(
-        Directory(p.join(docsDir.path, 'photos', 'deleted-piece')).existsSync(),
-        isFalse,
+    await tester.runAsync(() async {
+      await db.piecesDao.insertPiece(
+        PiecesCompanion.insert(
+          id: 'active-piece',
+          createdAt: now,
+          updatedAt: now,
+        ),
       );
-      expect(sweeper.hasPendingCleanup, isFalse);
-      expect(activeMain.existsSync(), isTrue);
-      expect(activeThumb.existsSync(), isTrue);
+      await db.photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: 'keep-1',
+          pieceId: 'active-piece',
+          localPath: PhotoPaths.relativeMainPath('active-piece', 'keep-1'),
+          dateTaken: now,
+          createdAt: now,
+        ),
+      );
+      activeMain = writePhoto('active-piece', 'keep-1.jpg');
+      activeThumb = writePhoto('active-piece', 'keep-1_thumb.jpg');
 
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+      await db.piecesDao.insertPiece(
+        PiecesCompanion.insert(
+          id: 'deleted-piece',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await db.photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: 'gone-1',
+          pieceId: 'deleted-piece',
+          localPath: PhotoPaths.relativeMainPath('deleted-piece', 'gone-1'),
+          dateTaken: now,
+          createdAt: now,
+        ),
+      );
+      leakedMain = writePhoto('deleted-piece', 'gone-1.jpg');
+      deletedThumb = writePhoto('deleted-piece', 'gone-1_thumb.jpg');
+
+      final imageService = ImageService(
+        deleteFile: (file) async {
+          if (p.basename(file.path) == 'gone-1.jpg') {
+            throw const FileSystemException('transient file lock');
+          }
+          await file.delete();
+        },
+        telemetry: telemetry,
+        inFlightTracker: sweeper.inFlightTracker,
+        onCleanupFailed: sweeper.markPendingCleanup,
+      );
+
+      final writer = PieceWriter(
+        piecesDao: db.piecesDao,
+        photosDao: db.photosDao,
+        imageService: imageService,
+        syncTrigger: SyncTrigger(SyncQueue()),
+        inFlightTracker: sweeper.inFlightTracker,
+        onCleanupFailed: sweeper.markPendingCleanup,
+        telemetry: telemetry,
+      );
+
+      await writer.deletePhoto(
+        pieceId: 'deleted-piece',
+        photoId: 'gone-1',
+        coverPhotoId: 'gone-1',
+      );
+    });
+
+    expect(deletedThumb.existsSync(), isFalse);
+    expect(leakedMain.existsSync(), isTrue);
+    expect(sweeper.hasPendingCleanup, isTrue);
+
+    await tester.pumpWidget(buildApp(sweeper: sweeper));
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await waitUntil(
+        () => !leakedMain.existsSync() && !sweeper.hasPendingCleanup,
+      );
+    });
+
+    expect(leakedMain.existsSync(), isFalse);
+    expect(
+      Directory(p.join(docsDir.path, 'photos', 'deleted-piece')).existsSync(),
+      isFalse,
+    );
+    expect(sweeper.hasPendingCleanup, isFalse);
+    expect(activeMain.existsSync(), isTrue);
+    expect(activeThumb.existsSync(), isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'PotteryTrackerApp skips resume orphan sweep while locked, wiping, '

@@ -785,98 +785,89 @@ void main() {
       },
     );
 
-    test(
-      'preserves pending cleanup when markPendingCleanup arrives while an '
-      'empty-root sweep is in flight',
-      () async {
-        final sweeper = OrphanPhotoSweeper(telemetry: telemetry);
-        var marked = false;
-        final result = await sweeper.sweep(
-          db: db,
-          photoPaths: photoPaths,
-          shouldAbort: () {
-            if (!marked) {
-              marked = true;
-              sweeper.markPendingCleanup();
-            }
-            return false;
-          },
-        );
-        expect(result.failedDeletes, 0);
-        expect(sweeper.hasPendingCleanup, isTrue);
-      },
-    );
+    test('preserves pending cleanup when markPendingCleanup arrives while an '
+        'empty-root sweep is in flight', () async {
+      final sweeper = OrphanPhotoSweeper(telemetry: telemetry);
+      var marked = false;
+      final result = await sweeper.sweep(
+        db: db,
+        photoPaths: photoPaths,
+        shouldAbort: () {
+          if (!marked) {
+            marked = true;
+            sweeper.markPendingCleanup();
+          }
+          return false;
+        },
+      );
+      expect(result.failedDeletes, 0);
+      expect(sweeper.hasPendingCleanup, isTrue);
+    });
 
-    test(
-      'pauseDuring aborts an in-flight sweep, waits for its active I/O to '
-      'finish, and skips sweeps arriving while paused',
-      () async {
-        final firstOrphan = writePhotoFile('p1', 'a.jpg');
-        final secondOrphan = writePhotoFile('p1', 'b.jpg');
-        final otherDirOrphan = writePhotoFile('p2', 'c.jpg');
+    test('pauseDuring aborts an in-flight sweep, waits for its active I/O to '
+        'finish, and skips sweeps arriving while paused', () async {
+      final firstOrphan = writePhotoFile('p1', 'a.jpg');
+      final secondOrphan = writePhotoFile('p1', 'b.jpg');
+      final otherDirOrphan = writePhotoFile('p2', 'c.jpg');
 
-        final firstDeleteStarted = Completer<void>();
-        final releaseFirstDelete = Completer<void>();
-        final deletedPaths = <String>[];
+      final firstDeleteStarted = Completer<void>();
+      final releaseFirstDelete = Completer<void>();
+      final deletedPaths = <String>[];
 
-        final sweeper = OrphanPhotoSweeper(
-          telemetry: telemetry,
-          deleteFile: (file) async {
-            deletedPaths.add(file.path);
-            if (!firstDeleteStarted.isCompleted) {
-              firstDeleteStarted.complete();
-              await releaseFirstDelete.future;
-            }
-            await file.delete();
-          },
-        );
+      final sweeper = OrphanPhotoSweeper(
+        telemetry: telemetry,
+        deleteFile: (file) async {
+          deletedPaths.add(file.path);
+          if (!firstDeleteStarted.isCompleted) {
+            firstDeleteStarted.complete();
+            await releaseFirstDelete.future;
+          }
+          await file.delete();
+        },
+      );
 
-        final inFlightSweep = sweeper.sweep(db: db, photoPaths: photoPaths);
-        await firstDeleteStarted.future;
+      final inFlightSweep = sweeper.sweep(db: db, photoPaths: photoPaths);
+      await firstDeleteStarted.future;
 
-        var actionStarted = false;
-        final actionRan = Completer<void>();
-        final pauseFuture = sweeper.pauseDuring(() async {
-          actionStarted = true;
-          actionRan.complete();
-          expect(sweeper.isPaused, isTrue);
-        });
-
+      var actionStarted = false;
+      final actionRan = Completer<void>();
+      final pauseFuture = sweeper.pauseDuring(() async {
+        actionStarted = true;
+        actionRan.complete();
         expect(sweeper.isPaused, isTrue);
-        final concurrentWhilePaused = await sweeper.sweep(
-          db: db,
-          photoPaths: photoPaths,
-        );
-        expect(concurrentWhilePaused.skipped, isTrue);
-        expect(actionStarted, isFalse);
+      });
 
-        releaseFirstDelete.complete();
-        await pauseFuture;
-        final inFlightResult = await inFlightSweep;
+      expect(sweeper.isPaused, isTrue);
+      final concurrentWhilePaused = await sweeper.sweep(
+        db: db,
+        photoPaths: photoPaths,
+      );
+      expect(concurrentWhilePaused.skipped, isTrue);
+      expect(actionStarted, isFalse);
 
-        expect(actionRan.isCompleted, isTrue);
-        expect(inFlightResult.skipped, isTrue);
-        expect(deletedPaths, hasLength(1));
-        expect(
-          [
-            firstOrphan.existsSync(),
-            secondOrphan.existsSync(),
-            otherDirOrphan.existsSync(),
-          ].where((exists) => exists).length,
-          2,
-        );
-        expect(sweeper.isPaused, isFalse);
+      releaseFirstDelete.complete();
+      await pauseFuture;
+      final inFlightResult = await inFlightSweep;
 
-        final resumeResult = await sweeper.sweep(
-          db: db,
-          photoPaths: photoPaths,
-        );
-        expect(resumeResult.skipped, isFalse);
-        expect(resumeResult.deletedFiles, 2);
-        expect(firstOrphan.existsSync(), isFalse);
-        expect(secondOrphan.existsSync(), isFalse);
-        expect(otherDirOrphan.existsSync(), isFalse);
-      },
-    );
+      expect(actionRan.isCompleted, isTrue);
+      expect(inFlightResult.skipped, isTrue);
+      expect(deletedPaths, hasLength(1));
+      expect(
+        [
+          firstOrphan.existsSync(),
+          secondOrphan.existsSync(),
+          otherDirOrphan.existsSync(),
+        ].where((exists) => exists).length,
+        2,
+      );
+      expect(sweeper.isPaused, isFalse);
+
+      final resumeResult = await sweeper.sweep(db: db, photoPaths: photoPaths);
+      expect(resumeResult.skipped, isFalse);
+      expect(resumeResult.deletedFiles, 2);
+      expect(firstOrphan.existsSync(), isFalse);
+      expect(secondOrphan.existsSync(), isFalse);
+      expect(otherDirOrphan.existsSync(), isFalse);
+    });
   });
 }
