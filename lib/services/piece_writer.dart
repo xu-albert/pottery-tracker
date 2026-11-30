@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show debugPrint;
 
@@ -7,7 +9,9 @@ import '../database/database.dart';
 import '../models/piece_stage.dart';
 import '../models/untitled_title.dart';
 import 'image_service.dart';
+import 'orphan_photo_sweeper.dart';
 import 'sync_trigger.dart';
+import 'telemetry_service.dart';
 
 /// Every local write to a piece or its photos, paired with the sync-queue
 /// entry that write must produce.
@@ -21,6 +25,9 @@ class PieceWriter {
   final ImageService _images;
   final SyncTrigger _sync;
   final DateTime Function() _now;
+  final InFlightPhotoTracker? _inFlight;
+  final void Function()? _onCleanupFailed;
+  final TelemetryService _telemetry;
 
   PieceWriter({
     required PiecesDao piecesDao,
@@ -28,11 +35,17 @@ class PieceWriter {
     required ImageService imageService,
     required SyncTrigger syncTrigger,
     DateTime Function()? now,
+    InFlightPhotoTracker? inFlightTracker,
+    void Function()? onCleanupFailed,
+    TelemetryService? telemetry,
   }) : _pieces = piecesDao,
        _photos = photosDao,
        _images = imageService,
        _sync = syncTrigger,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _inFlight = inFlightTracker,
+       _onCleanupFailed = onCleanupFailed,
+       _telemetry = telemetry ?? TelemetryService();
 
   /// Creates a piece from its first batch of processed photos and returns
   /// the generated title. The last photo becomes the cover.
@@ -46,7 +59,7 @@ class PieceWriter {
     // One transaction, so a failed read or insert leaves no partial piece
     // behind, and the files go with it: nothing else would ever reference
     // them.
-    await _adoptOrDiscard(photos, () async {
+    await _adoptOrDiscard(pieceId, photos, () async {
       await _pieces.transaction(() async {
         title = nextUntitledTitle(await _pieces.getUntitledPieceTitles());
         await _pieces.insertPiece(
@@ -77,7 +90,7 @@ class PieceWriter {
     required ImageResult photo,
     required int sortOrder,
   }) async {
-    await _adoptOrDiscard([
+    await _adoptOrDiscard(pieceId, [
       photo,
     ], () => _photos.insertPhoto(_photoRow(pieceId, photo, sortOrder, _now())));
     await _sync.afterPhotoWrite(photo.photoId, includeFile: true);
@@ -87,9 +100,14 @@ class PieceWriter {
   /// files are deleted before the error propagates — no row will ever point
   /// at them, so nothing would find them again.
   ///
+  /// Releases in-flight protection only after the transaction commits (so
+  /// SQLite now owns the rows) or after [ImageService.discardFiles] finishes
+  /// (so any file that failed to discard becomes eligible for orphan sweep).
+  ///
   /// A failure to queue afterwards leaves the rows, which do reference the
   /// files, in place.
   Future<void> _adoptOrDiscard(
+    String pieceId,
     List<ImageResult> photos,
     Future<void> Function() insert,
   ) async {
@@ -100,6 +118,10 @@ class PieceWriter {
         await _images.discardFiles(photo);
       }
       rethrow;
+    } finally {
+      for (final photo in photos) {
+        _inFlight?.releasePendingPhoto(pieceId, photo.photoId);
+      }
     }
   }
 
@@ -163,12 +185,17 @@ class PieceWriter {
 
   /// Deletes files whose rows are already gone. The deletion the user asked
   /// for has happened and is queued by then, so a file that will not delete
-  /// is reported to the log rather than as a failed deletion.
-  static Future<void> _cleanUp(Future<void> Function() deleteFiles) async {
+  /// is logged and flagged for the orphan-photo sweeper rather than surfacing
+  /// as a failed deletion.
+  Future<void> _cleanUp(Future<void> Function() deleteFiles) async {
     try {
       await deleteFiles();
     } catch (e) {
       debugPrint('PieceWriter: photo files left behind after a deletion: $e');
+      _onCleanupFailed?.call();
+      unawaited(
+        _telemetry.logBreadcrumb('photo.delete_files_deferred', error: e),
+      );
     }
   }
 

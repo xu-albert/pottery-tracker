@@ -13,6 +13,7 @@ import '../database/database.dart';
 import '../database/transfer_key_backup.dart';
 import 'encryption_key_service.dart';
 import 'image_service.dart' show CompressFunction;
+import 'orphan_photo_sweeper.dart';
 import 'photo_health_service.dart';
 import 'photo_paths.dart';
 import 'sync_queue.dart';
@@ -323,6 +324,7 @@ class SyncService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(localDataOwnerKey);
     await prefs.remove(deviceContestedKey);
+    await prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
 
     // Raised last, so everything that could be cleared has been: the wipe is
     // best-effort, the *reporting* is not. The confirmation the user answered

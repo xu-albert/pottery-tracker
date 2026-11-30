@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/services/image_service.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -287,5 +288,87 @@ void main() {
 
     await ImageService().discardFiles(relativeResult);
     expect(photoFiles(), isEmpty);
+  });
+
+  group('deletePhotoFiles and in-flight tracking', () {
+    test('deletePhotoFiles removes main, thumbnail, and empty piece directory, '
+        'while keeping the directory when other files remain', () async {
+      final pieceDir = Directory(p.join(tempDir.path, 'photos', 'p1'))
+        ..createSync(recursive: true);
+      final keep = File(p.join(pieceDir.path, 'keep.jpg'))
+        ..writeAsBytesSync([1]);
+      final goneMain = File(p.join(pieceDir.path, 'gone.jpg'))
+        ..writeAsBytesSync([2]);
+      final goneThumb = File(p.join(pieceDir.path, 'gone_thumb.jpg'))
+        ..writeAsBytesSync([3]);
+
+      final service = ImageService();
+      await service.deletePhotoFiles('p1', 'gone');
+
+      expect(goneMain.existsSync(), isFalse);
+      expect(goneThumb.existsSync(), isFalse);
+      expect(keep.existsSync(), isTrue);
+      expect(pieceDir.existsSync(), isTrue);
+
+      await service.deletePhotoFiles('p1', 'keep');
+      expect(keep.existsSync(), isFalse);
+      expect(pieceDir.existsSync(), isFalse);
+    });
+
+    test(
+      'processImage tracks pending photos in InFlightPhotoTracker and releases '
+      'them when a write fails',
+      () async {
+        final tracker = InFlightPhotoTracker();
+        final failing = ImageService(
+          compress:
+              (
+                input, {
+                int quality = 95,
+                int minWidth = 1920,
+                int minHeight = 1080,
+              }) async => Uint8List.fromList([7, 7]),
+          writeFile: (path, bytes) async {
+            if (path.endsWith('_thumb.jpg')) {
+              throw const FileSystemException('disk full');
+            }
+            await File(path).writeAsBytes(bytes);
+          },
+          inFlightTracker: tracker,
+        );
+
+        await expectLater(
+          failing.processImage(
+            bytes: Uint8List.fromList([1, 2, 3]),
+            pieceId: 'p1',
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(tracker.isEmpty, isTrue);
+
+        final succeeding = ImageService(
+          compress:
+              (
+                input, {
+                int quality = 95,
+                int minWidth = 1920,
+                int minHeight = 1080,
+              }) async => Uint8List.fromList([7, 7]),
+          inFlightTracker: tracker,
+        );
+        final result = await succeeding.processImage(
+          bytes: Uint8List.fromList([1, 2, 3]),
+          pieceId: 'p1',
+        );
+        expect(tracker.isPieceProtected('p1'), isTrue);
+        expect(
+          tracker.snapshot().relativePaths,
+          containsAll([result.localPath, result.thumbnailPath]),
+        );
+
+        await succeeding.discardFiles(result);
+        expect(tracker.isEmpty, isTrue);
+      },
+    );
   });
 }

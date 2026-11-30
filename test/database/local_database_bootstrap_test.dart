@@ -13,6 +13,7 @@ import 'package:pottery_tracker/database/transfer_key_backup.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/services/encryption_key_service.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -568,12 +569,20 @@ void main() {
             'the retry would delete the photo files this branch kept on '
             'purpose, and the re-pull would download every one again',
       );
+      expect(
+        prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey),
+        isTrue,
+        reason:
+            'startup orphan sweep must stay deferred until sign-in re-pulls '
+            'rows for the photo files kept on disk',
+      );
       expect(platform.values[_keyName], isNotNull);
       expect(platform.values[_markerName], '2');
     });
 
     test('startFresh discards the photo files as well, which settles an '
         'owed wipe', () async {
+      await prefs.setBool(OrphanPhotoSweeper.deferSweepUntilSyncKey, true);
       File('${temp.path}/image_picker_abc.jpg').writeAsStringSync('tmp');
 
       final db = await recovery.startFresh();
@@ -584,6 +593,7 @@ void main() {
       expect(temp.listSync(), isEmpty);
       expect(prefs.getBool(AuthNotifier.onboardingKey), isFalse);
       expect(prefs.getBool(SyncNotifier.pendingWipeKey), isNull);
+      expect(prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey), isNull);
     });
 
     test('after a discard the next launch is an ordinary one', () async {

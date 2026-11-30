@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/database/transfer_key_backup.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
@@ -1228,6 +1229,15 @@ void main() {
       // incremental branch, which never re-downloads what was deleted here.
       expect(await syncService.getLastPulledAt(_uid), isNull);
       expect(await syncService.getLastPulledAt('other-user'), isNull);
+    });
+
+    test('clears any deferred orphan-photo sweep flag', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(OrphanPhotoSweeper.deferSweepUntilSyncKey, true);
+
+      await syncService.deleteLocalData();
+
+      expect(prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey), isNull);
     });
   });
 

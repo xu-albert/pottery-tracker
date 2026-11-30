@@ -14,9 +14,11 @@ import 'package:mocktail/mocktail.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
+import 'package:pottery_tracker/providers/orphan_photo_sweeper_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/providers/telemetry_provider.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
@@ -2257,6 +2259,104 @@ void main() {
         expect(doc.data()!['totalPhotos'], 1);
         expect(doc.data()!['presentLocal'], 1);
         expect(doc.data()!['allVisible'], isTrue);
+      },
+    );
+
+    test(
+      'syncStateProvider clears deferred sweep flag and removes orphaned photo '
+      'files after sync while keeping active photos intact',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          OrphanPhotoSweeper.deferSweepUntilSyncKey: true,
+        });
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync('sync_orphan_sweep_');
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final now = DateTime.utc(2026, 9, 9, 10);
+        await db.piecesDao.insertPiece(
+          PiecesCompanion.insert(id: 'p1', createdAt: now, updatedAt: now),
+        );
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'active',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'active'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        final photoPaths = PhotoPaths(docs.path);
+        final activeFile = photoPaths.mainFile('p1', 'active')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([1, 2, 3]);
+        final orphanFile = photoPaths.mainFile('deleted-piece', 'gone')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([4, 5, 6]);
+        final orphanThumb = photoPaths.thumbnailFile('deleted-piece', 'gone')
+          ..writeAsBytesSync([7, 8]);
+
+        final sweeper = OrphanPhotoSweeper(
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+        );
+        final health = PhotoHealthService(
+          isFirebaseReady: () => false,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+        );
+        final queue = MockSyncQueue();
+        final syncService = MockSyncService();
+        when(
+          () => syncService.getLocalDataOwner(),
+        ).thenAnswer((_) async => 'user-1');
+        when(
+          () => syncService.getDeviceContested(),
+        ).thenAnswer((_) async => false);
+        when(
+          () => syncService.checkServerReachability(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.getLastPulledAt(any()),
+        ).thenAnswer((_) async => now);
+        when(
+          () => syncService.pullChangedSince(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.pendingPhotoUploadIds(),
+        ).thenAnswer((_) async => const <String>{});
+        when(() => queue.getAll()).thenAnswer((_) async => const []);
+        when(() => queue.pendingCount).thenAnswer((_) async => 0);
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            photoHealthServiceProvider.overrideWithValue(health),
+            orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+            authProvider.overrideWith((_) => AuthNotifier.withState(_signedIn)),
+            syncQueueProvider.overrideWithValue(queue),
+            syncServiceProvider.overrideWithValue(syncService),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        container.read(syncStateProvider);
+        await _settle();
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey),
+          isNull,
+        );
+        expect(activeFile.existsSync(), isTrue);
+        expect(orphanFile.existsSync(), isFalse);
+        expect(orphanThumb.existsSync(), isFalse);
+        expect(
+          Directory('${docs.path}/photos/deleted-piece').existsSync(),
+          isFalse,
+        );
       },
     );
   });

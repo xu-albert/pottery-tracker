@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/material_writer.dart';
+import '../services/orphan_photo_sweeper.dart';
 import '../services/photo_health_service.dart';
 import '../services/sync_queue.dart';
 import '../services/sync_service.dart';
@@ -11,6 +12,7 @@ import '../services/sync_trigger.dart';
 import '../services/telemetry_service.dart';
 import 'auth_provider.dart';
 import 'database_provider.dart';
+import 'orphan_photo_sweeper_provider.dart';
 import 'photo_paths_provider.dart';
 import 'telemetry_provider.dart';
 import 'transfer_provider.dart';
@@ -2014,17 +2016,34 @@ final materialWriterProvider = Provider<MaterialWriter>((ref) {
 final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
   final photoPaths = ref.watch(photoPathsProvider);
   final photoHealth = ref.watch(photoHealthServiceProvider);
+  final orphanSweeper = ref.watch(orphanPhotoSweeperProvider);
+  var disposed = false;
+  ref.onDispose(() => disposed = true);
+
   return SyncNotifier(
     ref,
     ref.watch(syncQueueProvider),
     ref.watch(syncServiceProvider),
     telemetry: ref.watch(telemetryServiceProvider),
-    onSyncCompleted: (uid) => photoHealth.report(
-      db: ref.read(databaseProvider),
-      photoPaths: photoPaths,
-      trigger: PhotoHealthTrigger.postSync,
-      repairedCount: 0,
-      uid: uid,
-    ),
+    onSyncCompleted: (uid) async {
+      if (disposed) return;
+      final db = ref.read(databaseProvider);
+      await photoHealth.report(
+        db: db,
+        photoPaths: photoPaths,
+        trigger: PhotoHealthTrigger.postSync,
+        repairedCount: 0,
+        uid: uid,
+      );
+      if (disposed || ref.read(deviceLockedProvider)) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
+      if (disposed || ref.read(deviceLockedProvider)) return;
+      await orphanSweeper.sweep(
+        db: db,
+        photoPaths: photoPaths,
+        shouldAbort: () => disposed || ref.read(deviceLockedProvider),
+      );
+    },
   );
 });
