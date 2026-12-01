@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/material_writer.dart';
+import '../services/orphan_photo_sweeper.dart';
 import '../services/photo_health_service.dart';
 import '../services/sync_queue.dart';
 import '../services/sync_service.dart';
@@ -11,6 +12,7 @@ import '../services/sync_trigger.dart';
 import '../services/telemetry_service.dart';
 import 'auth_provider.dart';
 import 'database_provider.dart';
+import 'orphan_photo_sweeper_provider.dart';
 import 'photo_paths_provider.dart';
 import 'telemetry_provider.dart';
 import 'transfer_provider.dart';
@@ -328,7 +330,9 @@ class SyncNotifier extends StateNotifier<SyncState> {
 
   final SyncClock _clock;
   final TelemetryService _telemetry;
-  final FutureOr<void> Function(String uid)? _onSyncCompleted;
+  final OrphanPhotoSweeper _orphanSweeper;
+  final FutureOr<void> Function(String uid, bool Function() canContinue)?
+  _onSyncCompleted;
   SyncStatus? _lastReportedSyncStatus;
 
   @override
@@ -347,10 +351,13 @@ class SyncNotifier extends StateNotifier<SyncState> {
     Future<void> Function()? deleteAuthAccount,
     SyncClock? clock,
     TelemetryService? telemetry,
-    FutureOr<void> Function(String uid)? onSyncCompleted,
+    OrphanPhotoSweeper? orphanSweeper,
+    FutureOr<void> Function(String uid, bool Function() canContinue)?
+    onSyncCompleted,
   }) : _deleteAuthAccount = deleteAuthAccount ?? _deleteFirebaseAccount,
        _clock = clock ?? const SyncClock(),
        _telemetry = telemetry ?? TelemetryService(),
+       _orphanSweeper = orphanSweeper ?? _ref.read(orphanPhotoSweeperProvider),
        _onSyncCompleted = onSyncCompleted,
        super(const SyncState()) {
     _ref.listen<AuthState>(authProvider, (prev, next) {
@@ -771,7 +778,7 @@ class SyncNotifier extends StateNotifier<SyncState> {
       if (onSyncCompleted != null && _canContinue(session)) {
         unawaited(
           Future<void>.sync(
-            () => onSyncCompleted(session.uid),
+            () => onSyncCompleted(session.uid, () => _canContinue(session)),
           ).catchError((Object _) {}),
         );
       }
@@ -1116,43 +1123,47 @@ class SyncNotifier extends StateNotifier<SyncState> {
     _clearOwedWork();
     _wiping = true;
     try {
-      // The flag goes down first, before anything else can fail or be killed.
-      // It has to cover dropping the session and the drain below, not just the
-      // delete: a process killed anywhere past this line comes back with the
-      // wipe still owed, and nothing may push until it is done.
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(pendingWipeKey, true);
+      await _orphanSweeper.pauseDuring(() async {
+        // The flag goes down first, before anything else can fail or be killed.
+        // It has to cover dropping the session and the drain below, not just the
+        // delete: a process killed anywhere past this line comes back with the
+        // wipe still owed, and nothing may push until it is done.
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(pendingWipeKey, true);
 
-      try {
-        await endSession();
-      } catch (e, st) {
-        debugPrint('SyncNotifier: ending the session failed: $e');
-        unawaited(
-          _telemetry.recordNonFatal(
-            e,
-            st,
-            context: 'sync.sign_out_end_session',
-          ),
-        );
-      }
+        try {
+          await endSession();
+        } catch (e, st) {
+          debugPrint('SyncNotifier: ending the session failed: $e');
+          unawaited(
+            _telemetry.recordNonFatal(
+              e,
+              st,
+              context: 'sync.sign_out_end_session',
+            ),
+          );
+        }
 
-      // Let an in-flight sync unwind — its session is gone, so it fails fast —
-      // rather than letting its writes land after the tables are emptied.
-      for (var i = 0; i < _clock.wipeSyncMaxPolls && _syncing; i++) {
-        await _clock.sleep(_clock.wipeSyncPollInterval);
-      }
+        // Let an in-flight sync unwind — its session is gone, so it fails fast —
+        // rather than letting its writes land after the tables are emptied.
+        for (var i = 0; i < _clock.wipeSyncMaxPolls && _syncing; i++) {
+          await _clock.sleep(_clock.wipeSyncPollInterval);
+        }
 
-      // A sync that outlived the wait can still be inserting rows and writing
-      // photo files behind the delete, so the device is not provably clean.
-      // Wipe anyway, but keep the flag: nothing may clear it until that sync
-      // is gone and a later wipe has run clean.
-      if (_syncing) {
-        _staleSyncInFlight = true;
-        _publishStaleSyncBlockingWipe(true);
-        unawaited(_telemetry.logBreadcrumb('sync.wipe_delayed_by_stale_sync'));
-      }
+        // A sync that outlived the wait can still be inserting rows and writing
+        // photo files behind the delete, so the device is not provably clean.
+        // Wipe anyway, but keep the flag: nothing may clear it until that sync
+        // is gone and a later wipe has run clean.
+        if (_syncing) {
+          _staleSyncInFlight = true;
+          _publishStaleSyncBlockingWipe(true);
+          unawaited(
+            _telemetry.logBreadcrumb('sync.wipe_delayed_by_stale_sync'),
+          );
+        }
 
-      await _wipeLocalData();
+        await _wipeLocalData();
+      });
       state = const SyncState(status: SyncStatus.disabled, pendingCount: 0);
     } catch (e, st) {
       unawaited(
@@ -1260,20 +1271,22 @@ class SyncNotifier extends StateNotifier<SyncState> {
   /// alongside [_staleSyncInFlight] deletes as usual but leaves the flag set,
   /// because that sync can write more rows after this delete has passed them;
   /// the wipe that runs once it has unwound is the one allowed to clear it.
-  Future<void> _wipeLocalData() async {
+  Future<void> _wipeLocalData() {
     _generation++;
     _clearOwedWork();
     final staleSync = _staleSyncInFlight;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(pendingWipeKey, true);
-    await _queue.clear();
-    await _syncService.deleteLocalData();
-    // deleteLocalData clears the stamp and the refusal, so nobody owns this
-    // device now and there is nothing left here to be refused over.
-    _publishLocalDataOwner(null);
-    _publishDeviceContested(false);
-    if (!staleSync) await prefs.remove(pendingWipeKey);
-    await _publishOwedWipe();
+    return _orphanSweeper.pauseDuring(() async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(pendingWipeKey, true);
+      await _queue.clear();
+      await _syncService.deleteLocalData();
+      // deleteLocalData clears the stamp and the refusal, so nobody owns this
+      // device now and there is nothing left here to be refused over.
+      _publishLocalDataOwner(null);
+      _publishDeviceContested(false);
+      if (!staleSync) await prefs.remove(pendingWipeKey);
+      await _publishOwedWipe();
+    });
   }
 
   /// Publishes whether a wipe is *owed* — outstanding with nothing currently
@@ -1535,123 +1548,129 @@ class SyncNotifier extends StateNotifier<SyncState> {
     var sessionEnded = false;
 
     try {
-      final auth = _ref.read(authProvider);
+      return await _orphanSweeper.pauseDuring(() async {
+        final auth = _ref.read(authProvider);
 
-      // Delete cloud data and account only if signed in
-      if (auth.isSignedIn && auth.uid != null) {
-        // Nothing past this may run unless the whole cloud tree is gone: the
-        // account delete would leave no way back to photos still stored.
-        try {
-          await _syncService.deleteCloudData(auth.uid!);
-        } catch (e, st) {
-          debugPrint('SyncNotifier: cloud data deletion did not finish: $e');
-          state = state.copyWith(
-            status: SyncStatus.error,
-            errorMessage: e.toString(),
-          );
-          unawaited(
-            _telemetry.recordNonFatal(e, st, context: 'sync.delete_cloud_data'),
-          );
-          return DeleteAllDataResult.cloudDeleteIncomplete;
-        }
-        cloudDeleted = true;
-
-        // A failure here is almost always 'requires-recent-login'. It must not
-        // be swallowed: telling someone their account is deleted when it still
-        // exists is the one thing this report exists to prevent.
-        try {
-          await _deleteAuthAccount();
-        } catch (e, st) {
-          debugPrint('SyncNotifier: Firebase account deletion failed: $e');
-          final isRecentLoginRequired =
-              e is FirebaseAuthException && e.code == 'requires-recent-login';
-          if (!isRecentLoginRequired) {
+        // Delete cloud data and account only if signed in
+        if (auth.isSignedIn && auth.uid != null) {
+          // Nothing past this may run unless the whole cloud tree is gone: the
+          // account delete would leave no way back to photos still stored.
+          try {
+            await _syncService.deleteCloudData(auth.uid!);
+          } catch (e, st) {
+            debugPrint('SyncNotifier: cloud data deletion did not finish: $e');
+            state = state.copyWith(
+              status: SyncStatus.error,
+              errorMessage: e.toString(),
+            );
             unawaited(
               _telemetry.recordNonFatal(
                 e,
                 st,
-                context: 'sync.delete_auth_account',
+                context: 'sync.delete_cloud_data',
               ),
             );
+            return DeleteAllDataResult.cloudDeleteIncomplete;
           }
-          accountSurvived = true;
-        }
-        // Persisted before anything else can redirect the user away from the
-        // message about to be shown. A confirmed deletion that half-failed is
-        // not reported once and forgotten — and a deletion that finally went
-        // through is what settles it, for the account it deleted.
-        if (accountSurvived) {
-          await _recordAccountDeletionOwed(auth.uid!);
-        } else {
-          await _clearAccountDeletionOwedFor(auth.uid!);
-        }
-      }
+          cloudDeleted = true;
 
-      // Always delete local data. Past the cloud delete a failure here is
-      // partial, not "nothing was deleted". With no account there was no
-      // cloud delete and the wipe is the whole action — then only a throw
-      // that left every row standing may be reported as nothing, and the
-      // photo failure is told apart by its type: it is thrown only once the
-      // rows, the queue, the watermarks and the stamp are already gone.
-      try {
-        await _wipeLocalData();
-        localWiped = true;
-      } on LocalPhotoWipeException catch (e, st) {
-        await _recordFailedWipe(
-          'deleteAllData local wipe',
-          'delete_all_data_local_wipe',
-          e,
-          st,
-        );
-        if (!cloudDeleted) return DeleteAllDataResult.localPhotosSurvived;
-      } on LocalDeviceNotSecuredException catch (e, st) {
-        // Nothing local survived this one, so it is not a local copy that is
-        // still standing: every row, photograph, watermark and stamp is gone
-        // and only the securing is owed.
-        localWiped = true;
-        notSecured = true;
-        await _recordFailedWipe(
-          'deleteAllData local wipe',
-          'delete_all_data_local_wipe',
-          e,
-          st,
-        );
-      } catch (e, st) {
-        await _recordFailedWipe(
-          'deleteAllData local wipe',
-          'delete_all_data_local_wipe',
-          e,
-          st,
-        );
-        if (!cloudDeleted) rethrow;
-      }
-      if (!localWiped) {
-        // Never report the account gone when it is not: a live account
-        // described as deleted is the one thing the caller can act on and
-        // will not, because it has been told there is nothing left to do.
-        // And when it *is* gone, the session goes with it — see
-        // [_endDeletedAccountSession] — while a surviving account keeps its
-        // session, which is what lets the lock screen say it survived.
-        if (!accountSurvived) {
-          await _endDeletedAccountSession();
-          sessionEnded = true;
+          // A failure here is almost always 'requires-recent-login'. It must not
+          // be swallowed: telling someone their account is deleted when it still
+          // exists is the one thing this report exists to prevent.
+          try {
+            await _deleteAuthAccount();
+          } catch (e, st) {
+            debugPrint('SyncNotifier: Firebase account deletion failed: $e');
+            final isRecentLoginRequired =
+                e is FirebaseAuthException && e.code == 'requires-recent-login';
+            if (!isRecentLoginRequired) {
+              unawaited(
+                _telemetry.recordNonFatal(
+                  e,
+                  st,
+                  context: 'sync.delete_auth_account',
+                ),
+              );
+            }
+            accountSurvived = true;
+          }
+          // Persisted before anything else can redirect the user away from the
+          // message about to be shown. A confirmed deletion that half-failed is
+          // not reported once and forgotten — and a deletion that finally went
+          // through is what settles it, for the account it deleted.
+          if (accountSurvived) {
+            await _recordAccountDeletionOwed(auth.uid!);
+          } else {
+            await _clearAccountDeletionOwedFor(auth.uid!);
+          }
         }
-        return accountSurvived
-            ? DeleteAllDataResult.accountAndLocalDataSurvived
-            : DeleteAllDataResult.localDataSurvived;
-      }
 
-      // Sign out locally
-      await _ref.read(authProvider.notifier).signOut();
-      sessionEnded = true;
-      state = const SyncState(status: SyncStatus.disabled, pendingCount: 0);
-      // A surviving account outranks an unsecured device: it is the outcome
-      // the user has to act on, and the lock screen keeps offering the retry
-      // that secures the device either way.
-      if (accountSurvived) return DeleteAllDataResult.accountSurvived;
-      return notSecured
-          ? DeleteAllDataResult.localErasedButNotSecured
-          : DeleteAllDataResult.deleted;
+        // Always delete local data. Past the cloud delete a failure here is
+        // partial, not "nothing was deleted". With no account there was no
+        // cloud delete and the wipe is the whole action — then only a throw
+        // that left every row standing may be reported as nothing, and the
+        // photo failure is told apart by its type: it is thrown only once the
+        // rows, the queue, the watermarks and the stamp are already gone.
+        try {
+          await _wipeLocalData();
+          localWiped = true;
+        } on LocalPhotoWipeException catch (e, st) {
+          await _recordFailedWipe(
+            'deleteAllData local wipe',
+            'delete_all_data_local_wipe',
+            e,
+            st,
+          );
+          if (!cloudDeleted) return DeleteAllDataResult.localPhotosSurvived;
+        } on LocalDeviceNotSecuredException catch (e, st) {
+          // Nothing local survived this one, so it is not a local copy that is
+          // still standing: every row, photograph, watermark and stamp is gone
+          // and only the securing is owed.
+          localWiped = true;
+          notSecured = true;
+          await _recordFailedWipe(
+            'deleteAllData local wipe',
+            'delete_all_data_local_wipe',
+            e,
+            st,
+          );
+        } catch (e, st) {
+          await _recordFailedWipe(
+            'deleteAllData local wipe',
+            'delete_all_data_local_wipe',
+            e,
+            st,
+          );
+          if (!cloudDeleted) rethrow;
+        }
+        if (!localWiped) {
+          // Never report the account gone when it is not: a live account
+          // described as deleted is the one thing the caller can act on and
+          // will not, because it has been told there is nothing left to do.
+          // And when it *is* gone, the session goes with it — see
+          // [_endDeletedAccountSession] — while a surviving account keeps its
+          // session, which is what lets the lock screen say it survived.
+          if (!accountSurvived) {
+            await _endDeletedAccountSession();
+            sessionEnded = true;
+          }
+          return accountSurvived
+              ? DeleteAllDataResult.accountAndLocalDataSurvived
+              : DeleteAllDataResult.localDataSurvived;
+        }
+
+        // Sign out locally
+        await _ref.read(authProvider.notifier).signOut();
+        sessionEnded = true;
+        state = const SyncState(status: SyncStatus.disabled, pendingCount: 0);
+        // A surviving account outranks an unsecured device: it is the outcome
+        // the user has to act on, and the lock screen keeps offering the retry
+        // that secures the device either way.
+        if (accountSurvived) return DeleteAllDataResult.accountSurvived;
+        return notSecured
+            ? DeleteAllDataResult.localErasedButNotSecured
+            : DeleteAllDataResult.deleted;
+      });
     } catch (e, st) {
       debugPrint('SyncNotifier: deleteAllData failed: $e');
       state = state.copyWith(
@@ -1736,6 +1755,7 @@ final Provider<SyncService> syncServiceProvider = Provider<SyncService>((ref) {
     trigger: ref.watch(syncTriggerProvider),
     photoPaths: ref.watch(photoPathsProvider),
     telemetry: ref.watch(telemetryServiceProvider),
+    orphanSweeper: ref.watch(orphanPhotoSweeperProvider),
   );
 });
 
@@ -2014,17 +2034,48 @@ final materialWriterProvider = Provider<MaterialWriter>((ref) {
 final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
   final photoPaths = ref.watch(photoPathsProvider);
   final photoHealth = ref.watch(photoHealthServiceProvider);
+  final orphanSweeper = ref.watch(orphanPhotoSweeperProvider);
+  var disposed = false;
+  ref.onDispose(() => disposed = true);
+
   return SyncNotifier(
     ref,
     ref.watch(syncQueueProvider),
     ref.watch(syncServiceProvider),
     telemetry: ref.watch(telemetryServiceProvider),
-    onSyncCompleted: (uid) => photoHealth.report(
-      db: ref.read(databaseProvider),
-      photoPaths: photoPaths,
-      trigger: PhotoHealthTrigger.postSync,
-      repairedCount: 0,
-      uid: uid,
-    ),
+    orphanSweeper: orphanSweeper,
+    onSyncCompleted: (uid, canContinue) async {
+      bool shouldStop() =>
+          disposed ||
+          !canContinue() ||
+          orphanSweeper.isPaused ||
+          ref.read(deviceLockedProvider) ||
+          ref.read(authProvider).uid != uid;
+
+      if (shouldStop()) return;
+      final db = ref.read(databaseProvider);
+      await photoHealth.report(
+        db: db,
+        photoPaths: photoPaths,
+        trigger: PhotoHealthTrigger.postSync,
+        repairedCount: 0,
+        uid: uid,
+      );
+      if (shouldStop()) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+        return;
+      }
+      await prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
+      if (shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+        return;
+      }
+      await orphanSweeper.sweep(
+        db: db,
+        photoPaths: photoPaths,
+        shouldAbort: () =>
+            shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true,
+      );
+    },
   );
 });

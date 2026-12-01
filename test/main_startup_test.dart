@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -16,6 +17,7 @@ import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/router/app_router.dart';
 import 'package:pottery_tracker/services/auth_service.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
@@ -573,6 +575,162 @@ void main() {
         expect(nonFatals, ['photo.missing_unrecoverable']);
         final usersSnap = await firestore.collection('users').get();
         expect(usersSnap.docs, isEmpty);
+      },
+    );
+  });
+
+  group('sweepStartupOrphanPhotos', () {
+    test('sweeps orphaned files on unlocked local-only, owner signed-in, and '
+        'owner offline launches', () async {
+      for (final scenario in [
+        (prefs: <String, Object>{}, uid: null),
+        (
+          prefs: <String, Object>{SyncService.localDataOwnerKey: 'owner-1'},
+          uid: 'owner-1',
+        ),
+        (
+          prefs: <String, Object>{SyncService.localDataOwnerKey: 'owner-1'},
+          uid: null,
+        ),
+      ]) {
+        SharedPreferences.setMockInitialValues(scenario.prefs);
+        final prefs = await SharedPreferences.getInstance();
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync('startup_sweep_');
+        try {
+          final orphan = File('${docs.path}/photos/p1/orphan.jpg')
+            ..createSync(recursive: true)
+            ..writeAsBytesSync([1, 2]);
+          final result = await sweepStartupOrphanPhotos(
+            db: db,
+            photoPaths: PhotoPaths(docs.path),
+            prefs: prefs,
+            sweeper: OrphanPhotoSweeper(
+              telemetry: TelemetryService(isFirebaseReady: () => false),
+            ),
+            currentUid: () => scenario.uid,
+          );
+          expect(result.skipped, isFalse);
+          expect(result.deletedFiles, 1);
+          expect(result.deletedDirectories, 1);
+          expect(orphan.existsSync(), isFalse);
+        } finally {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        }
+      }
+    });
+
+    test(
+      'skips sweep when redownload deferral, pending wipe, contested device, '
+      'or foreign owner lock is active',
+      () async {
+        for (final scenario in [
+          (
+            prefs: <String, Object>{
+              OrphanPhotoSweeper.deferSweepUntilSyncKey: true,
+            },
+            uid: null,
+          ),
+          (
+            prefs: <String, Object>{SyncNotifier.pendingWipeKey: true},
+            uid: 'owner-1',
+          ),
+          (
+            prefs: <String, Object>{
+              SyncService.localDataOwnerKey: 'owner-1',
+              SyncService.deviceContestedKey: true,
+            },
+            uid: null,
+          ),
+          (
+            prefs: <String, Object>{SyncService.localDataOwnerKey: 'owner-1'},
+            uid: 'other-user',
+          ),
+        ]) {
+          SharedPreferences.setMockInitialValues(scenario.prefs);
+          final prefs = await SharedPreferences.getInstance();
+          final db = AppDatabase(NativeDatabase.memory());
+          final docs = Directory.systemTemp.createTempSync(
+            'startup_sweep_skip_',
+          );
+          try {
+            final kept = File('${docs.path}/photos/p1/kept.jpg')
+              ..createSync(recursive: true)
+              ..writeAsBytesSync([1, 2]);
+            final result = await sweepStartupOrphanPhotos(
+              db: db,
+              photoPaths: PhotoPaths(docs.path),
+              prefs: prefs,
+              sweeper: OrphanPhotoSweeper(
+                telemetry: TelemetryService(isFirebaseReady: () => false),
+              ),
+              currentUid: () => scenario.uid,
+            );
+            expect(result.skipped, isTrue);
+            expect(result.deletedFiles, 0);
+            expect(kept.existsSync(), isTrue);
+          } finally {
+            await db.close();
+            if (docs.existsSync()) docs.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'aborts in-flight startup sweep if a local wipe begins mid-sweep',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync(
+          'startup_sweep_abort_',
+        );
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final orphan1 = File('${docs.path}/photos/p1/a.jpg')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([1]);
+        final orphan2 = File('${docs.path}/photos/p2/b.jpg')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([2]);
+
+        final deleteStarted = Completer<void>();
+        final releaseDelete = Completer<void>();
+        var deleteCalls = 0;
+
+        final sweeper = OrphanPhotoSweeper(
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          deleteFile: (file) async {
+            deleteCalls++;
+            if (!deleteStarted.isCompleted) {
+              deleteStarted.complete();
+              await releaseDelete.future;
+            }
+            await file.delete();
+          },
+        );
+
+        final sweepFuture = sweepStartupOrphanPhotos(
+          db: db,
+          photoPaths: PhotoPaths(docs.path),
+          prefs: prefs,
+          sweeper: sweeper,
+          currentUid: () => null,
+        );
+        await deleteStarted.future;
+
+        await prefs.setBool(SyncNotifier.pendingWipeKey, true);
+        releaseDelete.complete();
+
+        final result = await sweepFuture;
+        expect(result.skipped, isTrue);
+        expect(deleteCalls, 1);
+        expect(orphan1.existsSync() || orphan2.existsSync(), isTrue);
       },
     );
   });

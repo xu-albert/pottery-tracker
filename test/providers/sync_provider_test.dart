@@ -14,9 +14,11 @@ import 'package:mocktail/mocktail.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
+import 'package:pottery_tracker/providers/orphan_photo_sweeper_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/providers/telemetry_provider.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
@@ -481,9 +483,9 @@ void main() {
     test(
       'retries up to 3 times on failure, then keeps entry in queue',
       () async {
-        final s = _setup(auth: _signedIn);
+        final s = _setup(auth: _signedIn, clock: _StubSyncClock());
         addTearDown(s.container.dispose);
-        await Future<void>.delayed(Duration.zero);
+        await _settle();
 
         final entry = SyncQueueEntry(
           operation: SyncOperation.pushPiece,
@@ -514,9 +516,9 @@ void main() {
     );
 
     test('succeeds on second attempt and removes entry', () async {
-      final s = _setup(auth: _signedIn);
+      final s = _setup(auth: _signedIn, clock: _StubSyncClock());
       addTearDown(s.container.dispose);
-      await Future<void>.delayed(Duration.zero);
+      await _settle();
 
       final entry = SyncQueueEntry(
         operation: SyncOperation.pushPiece,
@@ -2259,6 +2261,211 @@ void main() {
         expect(doc.data()!['allVisible'], isTrue);
       },
     );
+
+    test(
+      'syncStateProvider clears deferred sweep flag and removes orphaned photo '
+      'files after sync while keeping active photos intact',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          OrphanPhotoSweeper.deferSweepUntilSyncKey: true,
+        });
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync('sync_orphan_sweep_');
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final now = DateTime.utc(2026, 9, 9, 10);
+        await db.piecesDao.insertPiece(
+          PiecesCompanion.insert(id: 'p1', createdAt: now, updatedAt: now),
+        );
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'active',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'active'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        final photoPaths = PhotoPaths(docs.path);
+        final activeFile = photoPaths.mainFile('p1', 'active')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([1, 2, 3]);
+        final orphanFile = photoPaths.mainFile('deleted-piece', 'gone')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([4, 5, 6]);
+        final orphanThumb = photoPaths.thumbnailFile('deleted-piece', 'gone')
+          ..writeAsBytesSync([7, 8]);
+
+        final sweepDone = Completer<void>();
+        final sweeper = OrphanPhotoSweeper(
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          deleteDirectory: (dir) async {
+            await dir.delete(recursive: false);
+            if (!sweepDone.isCompleted) sweepDone.complete();
+          },
+        );
+        final health = PhotoHealthService(
+          isFirebaseReady: () => false,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+        );
+        final queue = MockSyncQueue();
+        final syncService = MockSyncService();
+        when(
+          () => syncService.getLocalDataOwner(),
+        ).thenAnswer((_) async => 'user-1');
+        when(
+          () => syncService.getDeviceContested(),
+        ).thenAnswer((_) async => false);
+        when(
+          () => syncService.checkServerReachability(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.getLastPulledAt(any()),
+        ).thenAnswer((_) async => now);
+        when(
+          () => syncService.pullChangedSince(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.pendingPhotoUploadIds(),
+        ).thenAnswer((_) async => const <String>{});
+        when(() => queue.getAll()).thenAnswer((_) async => const []);
+        when(() => queue.pendingCount).thenAnswer((_) async => 0);
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            photoHealthServiceProvider.overrideWithValue(health),
+            orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+            authProvider.overrideWith((_) => AuthNotifier.withState(_signedIn)),
+            syncQueueProvider.overrideWithValue(queue),
+            syncServiceProvider.overrideWithValue(syncService),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        container.read(syncStateProvider);
+        await sweepDone.future.timeout(const Duration(seconds: 5));
+        await _settle();
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey),
+          isNull,
+        );
+        expect(activeFile.existsSync(), isTrue);
+        expect(orphanFile.existsSync(), isFalse);
+        expect(orphanThumb.existsSync(), isFalse);
+        expect(
+          Directory('${docs.path}/photos/deleted-piece').existsSync(),
+          isFalse,
+        );
+      },
+    );
+
+    test('signOutAndWipeLocalData pauses orphan sweeps and prevents post-sync '
+        'sweep from racing deleteLocalData after final sync', () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = AppDatabase(NativeDatabase.memory());
+      final docs = Directory.systemTemp.createTempSync('signout_sweep_race_');
+      addTearDown(() async {
+        await db.close();
+        if (docs.existsSync()) docs.deleteSync(recursive: true);
+      });
+
+      final now = DateTime.utc(2026, 9, 9, 10);
+      final photoPaths = PhotoPaths(docs.path);
+      final orphanFile = photoPaths.mainFile('p1', 'orphan')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([1, 2, 3]);
+
+      var sweeperDeletesDuringSignOut = 0;
+      var trackDeletes = false;
+      final sweeper = OrphanPhotoSweeper(
+        telemetry: TelemetryService(isFirebaseReady: () => false),
+        deleteFile: (file) async {
+          if (trackDeletes) sweeperDeletesDuringSignOut++;
+          await file.delete();
+        },
+      );
+      final health = PhotoHealthService(
+        isFirebaseReady: () => false,
+        telemetry: TelemetryService(isFirebaseReady: () => false),
+      );
+      final queue = MockSyncQueue();
+      final syncService = MockSyncService();
+      var sweeperWasPausedDuringWipe = false;
+
+      when(
+        () => syncService.getLocalDataOwner(),
+      ).thenAnswer((_) async => 'user-1');
+      when(
+        () => syncService.getDeviceContested(),
+      ).thenAnswer((_) async => false);
+      when(
+        () => syncService.checkServerReachability(any()),
+      ).thenAnswer((_) async {});
+      when(
+        () => syncService.getLastPulledAt(any()),
+      ).thenAnswer((_) async => now);
+      when(() => syncService.pullChangedSince(any())).thenAnswer((_) async {});
+      when(
+        () => syncService.pendingPhotoUploadIds(),
+      ).thenAnswer((_) async => const <String>{});
+      when(() => syncService.deleteLocalData()).thenAnswer((_) async {
+        sweeperWasPausedDuringWipe = sweeper.isPaused;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final photosDir = Directory('${docs.path}/photos');
+        if (photosDir.existsSync()) {
+          photosDir.deleteSync(recursive: true);
+        }
+      });
+      when(() => queue.getAll()).thenAnswer((_) async => const []);
+      when(() => queue.pendingCount).thenAnswer((_) async => 0);
+      when(() => queue.clear()).thenAnswer((_) async {});
+
+      final authNotifier = AuthNotifier.withState(_signedIn);
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          photoPathsProvider.overrideWithValue(photoPaths),
+          photoHealthServiceProvider.overrideWithValue(health),
+          orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+          authProvider.overrideWith((_) => authNotifier),
+          syncQueueProvider.overrideWithValue(queue),
+          syncServiceProvider.overrideWithValue(syncService),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(syncStateProvider);
+      await _settle();
+
+      // Place a fresh orphan and deferral flag right before Sign Out & Erase
+      // so the final sync completes and fires onSyncCompleted immediately
+      // before signOutAndWipeLocalData wipes local data.
+      orphanFile
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([9, 8, 7]);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(OrphanPhotoSweeper.deferSweepUntilSyncKey, true);
+      trackDeletes = true;
+
+      await container.read(syncStateProvider.notifier).signOutAndWipeLocalData(
+        () async {
+          authNotifier.state = _signedOut;
+        },
+      );
+      await _settle();
+
+      expect(sweeperWasPausedDuringWipe, isTrue);
+      expect(sweeperDeletesDuringSignOut, 0);
+      expect(sweeper.isPaused, isFalse);
+      expect(Directory('${docs.path}/photos').existsSync(), isFalse);
+    });
   });
 }
 

@@ -25,6 +25,7 @@ import 'providers/sync_provider.dart';
 import 'providers/pieces_provider.dart';
 import 'providers/transfer_provider.dart';
 import 'services/encryption_key_service.dart';
+import 'services/orphan_photo_sweeper.dart';
 import 'services/photo_health_service.dart';
 import 'services/photo_paths.dart';
 import 'services/sync_service.dart';
@@ -291,6 +292,57 @@ Future<PhotoHealthSnapshot?> reportStartupPhotoHealth({
   );
 }
 
+/// Sweeps orphaned local photo files on startup without blocking launch.
+///
+/// Skips while the device is locked (foreign account or pending wipe) or while
+/// restored photo files are intentionally kept awaiting a cloud re-pull
+/// (`LocalDatabaseBootstrap.redownloadFromCloud`).
+@visibleForTesting
+Future<OrphanSweepResult> sweepStartupOrphanPhotos({
+  required AppDatabase db,
+  required PhotoPaths photoPaths,
+  required SharedPreferences prefs,
+  OrphanPhotoSweeper? sweeper,
+  String? Function()? currentUid,
+}) {
+  bool shouldAbort() {
+    if (prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true) {
+      return true;
+    }
+    if (prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+      return true;
+    }
+
+    String? uid;
+    try {
+      uid = currentUid != null
+          ? currentUid()
+          : (Firebase.apps.isNotEmpty
+                ? FirebaseAuth.instance.currentUser?.uid
+                : null);
+    } catch (_) {
+      uid = null;
+    }
+
+    final localOwner = prefs.getString(SyncService.localDataOwnerKey);
+    final deviceContested =
+        prefs.getBool(SyncService.deviceContestedKey) ?? false;
+    final hasUid = uid != null && uid.isNotEmpty;
+    final hasLocalOwner = localOwner != null && localOwner.isNotEmpty;
+    return hasUid ? (hasLocalOwner && localOwner != uid) : deviceContested;
+  }
+
+  if (shouldAbort()) {
+    return Future.value(const OrphanSweepResult(skipped: true));
+  }
+
+  return (sweeper ?? OrphanPhotoSweeper.shared).sweep(
+    db: db,
+    photoPaths: photoPaths,
+    shouldAbort: shouldAbort,
+  );
+}
+
 Future<void> _runPotteryApp(AppDatabase db) async {
   final photoPaths = PhotoPaths(_documentsDir.path);
   var repaired = 0;
@@ -324,6 +376,9 @@ Future<void> _runPotteryApp(AppDatabase db) async {
       repairedCount: repaired,
       prefs: prefs,
     ),
+  );
+  unawaited(
+    sweepStartupOrphanPhotos(db: db, photoPaths: photoPaths, prefs: prefs),
   );
 
   // Review-prompt session tracking

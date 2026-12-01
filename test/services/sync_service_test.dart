@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/database/transfer_key_backup.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
@@ -1228,6 +1229,75 @@ void main() {
       // incremental branch, which never re-downloads what was deleted here.
       expect(await syncService.getLastPulledAt(_uid), isNull);
       expect(await syncService.getLastPulledAt('other-user'), isNull);
+    });
+
+    test('clears any deferred orphan-photo sweep flag', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(OrphanPhotoSweeper.deferSweepUntilSyncKey, true);
+
+      await syncService.deleteLocalData();
+
+      expect(prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey), isNull);
+    });
+
+    test('waits for an in-flight orphan sweep to unwind before deleting '
+        'Documents/photos and clears pending cleanup on success', () async {
+      final photoPaths = PhotoPaths(docsDir.path);
+      final orphan1 = photoPaths.mainFile('p1', 'o1')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([1, 2, 3]);
+      final orphan2 = photoPaths.mainFile('p1', 'o2')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([4, 5, 6]);
+
+      final deleteStarted = Completer<void>();
+      final releaseDelete = Completer<void>();
+      var deleteCalls = 0;
+
+      final sweeper = OrphanPhotoSweeper(
+        telemetry: TelemetryService(isFirebaseReady: () => false),
+        deleteFile: (file) async {
+          deleteCalls++;
+          if (!deleteStarted.isCompleted) {
+            deleteStarted.complete();
+            await releaseDelete.future;
+          }
+          await file.delete();
+        },
+      );
+      sweeper.markPendingCleanup();
+
+      final coordinatedSync = SyncService(
+        db,
+        firestore,
+        storage,
+        orphanSweeper: sweeper,
+      );
+
+      final sweepFuture = sweeper.sweep(db: db, photoPaths: photoPaths);
+      await deleteStarted.future;
+
+      var wipeCompleted = false;
+      final wipeFuture = coordinatedSync.deleteLocalData().whenComplete(
+        () => wipeCompleted = true,
+      );
+
+      await Future<void>.delayed(Duration.zero);
+      expect(sweeper.isPaused, isTrue);
+      expect(wipeCompleted, isFalse);
+      expect(Directory(p.join(docsDir.path, 'photos')).existsSync(), isTrue);
+
+      releaseDelete.complete();
+      await wipeFuture;
+      final sweepResult = await sweepFuture;
+
+      expect(sweepResult.skipped, isTrue);
+      expect(deleteCalls, 1);
+      expect(orphan1.existsSync(), isFalse);
+      expect(orphan2.existsSync(), isFalse);
+      expect(Directory(p.join(docsDir.path, 'photos')).existsSync(), isFalse);
+      expect(sweeper.isPaused, isFalse);
+      expect(sweeper.hasPendingCleanup, isFalse);
     });
   });
 

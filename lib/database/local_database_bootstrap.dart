@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/auth_provider.dart' show AuthNotifier;
 import '../providers/sync_provider.dart' show SyncNotifier;
 import '../services/encryption_key_service.dart';
+import '../services/orphan_photo_sweeper.dart';
 import '../services/sync_queue.dart';
 import '../services/sync_service.dart';
 import '../services/telemetry_service.dart';
@@ -264,6 +265,7 @@ class LocalDatabaseBootstrap {
       throw const TransferKeyMismatchException();
     }
     await _clearOwedWipe();
+    await _prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
     return db;
   }
 
@@ -316,6 +318,15 @@ class LocalDatabaseBootstrap {
     }
 
     await _clearOwedWipe();
+
+    // When photo files were intentionally kept for a cloud re-pull, defer the
+    // startup orphan sweep until a pull populates SQLite so those kept files
+    // are reused rather than deleted on the empty database.
+    if (deletePhotoFiles) {
+      await _prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
+    } else {
+      await _prefs.setBool(OrphanPhotoSweeper.deferSweepUntilSyncKey, true);
+    }
 
     // Nobody owns an empty device, nothing on it can be refused over, and a
     // restored pull watermark would make the next sync incremental — skipping

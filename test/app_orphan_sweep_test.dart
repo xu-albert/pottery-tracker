@@ -1,0 +1,296 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:path/path.dart' as p;
+import 'package:pottery_tracker/app.dart';
+import 'package:pottery_tracker/database/database.dart';
+import 'package:pottery_tracker/providers/auth_provider.dart';
+import 'package:pottery_tracker/providers/database_provider.dart';
+import 'package:pottery_tracker/providers/orphan_photo_sweeper_provider.dart';
+import 'package:pottery_tracker/providers/photo_paths_provider.dart';
+import 'package:pottery_tracker/providers/splash_provider.dart';
+import 'package:pottery_tracker/providers/sync_provider.dart';
+import 'package:pottery_tracker/router/app_router.dart';
+import 'package:pottery_tracker/services/image_service.dart';
+import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
+import 'package:pottery_tracker/services/photo_paths.dart';
+import 'package:pottery_tracker/services/piece_writer.dart';
+import 'package:pottery_tracker/services/sync_queue.dart';
+import 'package:pottery_tracker/services/sync_trigger.dart';
+import 'package:pottery_tracker/services/telemetry_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  late Directory docsDir;
+  late AppDatabase db;
+  late PhotoPaths photoPaths;
+  late TelemetryService telemetry;
+  late GoRouter testRouter;
+
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    docsDir = Directory.systemTemp.createTempSync('app_orphan_sweep_test_');
+    db = AppDatabase.forTesting(
+      NativeDatabase(File(p.join(docsDir.path, 'pottery_tracker.db'))),
+    );
+    photoPaths = PhotoPaths(docsDir.path);
+    telemetry = TelemetryService(isFirebaseReady: () => false);
+    testRouter = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, state) =>
+              const Scaffold(body: Center(child: Text('Album'))),
+        ),
+      ],
+    );
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall call) async {
+            if (call.method == 'getApplicationDocumentsDirectory') {
+              return docsDir.path;
+            }
+            return null;
+          },
+        );
+  });
+
+  tearDown(() async {
+    testRouter.dispose();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+    await db.close();
+    if (docsDir.existsSync()) {
+      docsDir.deleteSync(recursive: true);
+    }
+  });
+
+  File writePhoto(String pieceId, String name) {
+    return File(p.join(docsDir.path, 'photos', pieceId, name))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(const [1, 2, 3, 4]);
+  }
+
+  Future<void> waitUntil(bool Function() condition) async {
+    for (var i = 0; i < 40; i++) {
+      if (condition()) return;
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+
+  Widget buildApp({
+    required OrphanPhotoSweeper sweeper,
+    bool deviceLocked = false,
+  }) {
+    return ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        photoPathsProvider.overrideWithValue(photoPaths),
+        orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+        deviceLockedProvider.overrideWithValue(deviceLocked),
+        splashCompleteProvider.overrideWith((_) => true),
+        routerProvider.overrideWithValue(testRouter),
+        authProvider.overrideWith(
+          (_) => AuthNotifier.withState(
+            const AuthState(status: AuthStatus.unauthenticated),
+          ),
+        ),
+      ],
+      child: const PotteryTrackerApp(),
+    );
+  }
+
+  testWidgets('PotteryTrackerApp resumes pending orphan cleanup after a failed '
+      'deletePhoto while keeping active photos intact', (tester) async {
+    final sweeper = OrphanPhotoSweeper(telemetry: telemetry);
+    final now = DateTime.utc(2026, 9, 9, 10);
+
+    late File leakedMain;
+    late File deletedThumb;
+    late File activeMain;
+    late File activeThumb;
+
+    await tester.runAsync(() async {
+      await db.piecesDao.insertPiece(
+        PiecesCompanion.insert(
+          id: 'active-piece',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await db.photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: 'keep-1',
+          pieceId: 'active-piece',
+          localPath: PhotoPaths.relativeMainPath('active-piece', 'keep-1'),
+          dateTaken: now,
+          createdAt: now,
+        ),
+      );
+      activeMain = writePhoto('active-piece', 'keep-1.jpg');
+      activeThumb = writePhoto('active-piece', 'keep-1_thumb.jpg');
+
+      await db.piecesDao.insertPiece(
+        PiecesCompanion.insert(
+          id: 'deleted-piece',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await db.photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: 'gone-1',
+          pieceId: 'deleted-piece',
+          localPath: PhotoPaths.relativeMainPath('deleted-piece', 'gone-1'),
+          dateTaken: now,
+          createdAt: now,
+        ),
+      );
+      leakedMain = writePhoto('deleted-piece', 'gone-1.jpg');
+      deletedThumb = writePhoto('deleted-piece', 'gone-1_thumb.jpg');
+
+      final imageService = ImageService(
+        deleteFile: (file) async {
+          if (p.basename(file.path) == 'gone-1.jpg') {
+            throw const FileSystemException('transient file lock');
+          }
+          await file.delete();
+        },
+        telemetry: telemetry,
+        inFlightTracker: sweeper.inFlightTracker,
+        onCleanupFailed: sweeper.markPendingCleanup,
+      );
+
+      final writer = PieceWriter(
+        piecesDao: db.piecesDao,
+        photosDao: db.photosDao,
+        imageService: imageService,
+        syncTrigger: SyncTrigger(SyncQueue()),
+        inFlightTracker: sweeper.inFlightTracker,
+        onCleanupFailed: sweeper.markPendingCleanup,
+        telemetry: telemetry,
+      );
+
+      await writer.deletePhoto(
+        pieceId: 'deleted-piece',
+        photoId: 'gone-1',
+        coverPhotoId: 'gone-1',
+      );
+    });
+
+    expect(deletedThumb.existsSync(), isFalse);
+    expect(leakedMain.existsSync(), isTrue);
+    expect(sweeper.hasPendingCleanup, isTrue);
+
+    await tester.pumpWidget(buildApp(sweeper: sweeper));
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await waitUntil(
+        () => !leakedMain.existsSync() && !sweeper.hasPendingCleanup,
+      );
+    });
+
+    expect(leakedMain.existsSync(), isFalse);
+    expect(
+      Directory(p.join(docsDir.path, 'photos', 'deleted-piece')).existsSync(),
+      isFalse,
+    );
+    expect(sweeper.hasPendingCleanup, isFalse);
+    expect(activeMain.existsSync(), isTrue);
+    expect(activeThumb.existsSync(), isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'PotteryTrackerApp skips resume orphan sweep while locked, wiping, '
+    'paused, or deferred for cloud re-pull',
+    (tester) async {
+      final scenarios = [
+        (
+          name: 'device locked',
+          prefs: <String, Object>{},
+          deviceLocked: true,
+          pauseSweeper: false,
+        ),
+        (
+          name: 'pending wipe',
+          prefs: <String, Object>{SyncNotifier.pendingWipeKey: true},
+          deviceLocked: false,
+          pauseSweeper: false,
+        ),
+        (
+          name: 'deferred for cloud re-pull',
+          prefs: <String, Object>{
+            OrphanPhotoSweeper.deferSweepUntilSyncKey: true,
+          },
+          deviceLocked: false,
+          pauseSweeper: false,
+        ),
+        (
+          name: 'sweeper paused during wipe',
+          prefs: <String, Object>{},
+          deviceLocked: false,
+          pauseSweeper: true,
+        ),
+      ];
+
+      for (final scenario in scenarios) {
+        SharedPreferences.setMockInitialValues(scenario.prefs);
+        final sweeper = OrphanPhotoSweeper(telemetry: telemetry);
+        sweeper.markPendingCleanup();
+        final orphan = writePhoto('guarded-piece', 'orphan.jpg');
+
+        await tester.pumpWidget(
+          buildApp(sweeper: sweeper, deviceLocked: scenario.deviceLocked),
+        );
+        await tester.pump();
+
+        await tester.runAsync(() async {
+          if (scenario.pauseSweeper) {
+            final releasePause = Completer<void>();
+            final pauseFuture = sweeper.pauseDuring(() => releasePause.future);
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            releasePause.complete();
+            await pauseFuture;
+          } else {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        });
+
+        expect(
+          orphan.existsSync(),
+          isTrue,
+          reason: 'resume sweep must not delete files while ${scenario.name}',
+        );
+        expect(sweeper.hasPendingCleanup, isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+}

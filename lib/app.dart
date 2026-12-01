@@ -1,16 +1,70 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n/app_localizations.dart';
 import 'core/theme/app_theme.dart';
+import 'providers/database_provider.dart';
+import 'providers/orphan_photo_sweeper_provider.dart';
+import 'providers/photo_paths_provider.dart';
+import 'providers/sync_provider.dart';
 import 'router/app_router.dart';
+import 'services/orphan_photo_sweeper.dart';
 import 'widgets/splash_overlay.dart';
 
-class PotteryTrackerApp extends ConsumerWidget {
+class PotteryTrackerApp extends ConsumerStatefulWidget {
   const PotteryTrackerApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PotteryTrackerApp> createState() => _PotteryTrackerAppState();
+}
+
+class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_retryPendingOrphanSweep());
+    }
+  }
+
+  Future<void> _retryPendingOrphanSweep() async {
+    final sweeper = ref.read(orphanPhotoSweeperProvider);
+    if (!sweeper.hasPendingCleanup) return;
+    if (sweeper.isPaused || ref.read(deviceLockedProvider)) return;
+    final photoPaths = ref.read(photoPathsProvider);
+    if (photoPaths.documentsPath == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    bool shouldAbort() =>
+        !mounted ||
+        sweeper.isPaused ||
+        ref.read(deviceLockedProvider) ||
+        prefs.getBool(SyncNotifier.pendingWipeKey) == true ||
+        prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true;
+    if (shouldAbort()) return;
+    await sweeper.sweep(
+      db: ref.read(databaseProvider),
+      photoPaths: photoPaths,
+      shouldAbort: shouldAbort,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final router = ref.watch(routerProvider);
 
     return MaterialApp.router(

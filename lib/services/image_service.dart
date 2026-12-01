@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:exif/exif.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:uuid/uuid.dart';
+import 'orphan_photo_sweeper.dart';
 import 'photo_paths.dart';
 import 'telemetry_service.dart';
 
@@ -62,18 +63,29 @@ class ImageService {
   final _uuid = const Uuid();
   final CompressFunction _compress;
   final WriteFileFunction _writeFile;
+  final Future<void> Function(File file) _deleteFile;
   final TelemetryService _telemetry;
+  final InFlightPhotoTracker? _inFlight;
+  final void Function()? _onCleanupFailed;
 
   ImageService({
     CompressFunction? compress,
     @visibleForTesting WriteFileFunction? writeFile,
+    @visibleForTesting Future<void> Function(File file)? deleteFile,
     TelemetryService? telemetry,
+    InFlightPhotoTracker? inFlightTracker,
+    void Function()? onCleanupFailed,
   }) : _compress = compress ?? FlutterImageCompress.compressWithList,
        _writeFile = writeFile ?? _writeBytes,
-       _telemetry = telemetry ?? TelemetryService();
+       _deleteFile = deleteFile ?? _defaultDeleteFile,
+       _telemetry = telemetry ?? TelemetryService(),
+       _inFlight = inFlightTracker,
+       _onCleanupFailed = onCleanupFailed;
 
   static Future<void> _writeBytes(String path, Uint8List bytes) =>
       File(path).writeAsBytes(bytes);
+
+  static Future<void> _defaultDeleteFile(File file) => file.delete();
 
   Future<ImageResult?> pickAndProcessImage({
     required ImageSource source,
@@ -118,19 +130,24 @@ class ImageService {
       minHeight: 300,
     );
 
-    final appDir = await getApplicationDocumentsDirectory();
-    final photoDir = Directory(p.join(appDir.path, 'photos', pieceId));
-    await photoDir.create(recursive: true);
-
-    final mainDiskPath = p.join(photoDir.path, '$photoId.jpg');
-    final thumbDiskPath = p.join(photoDir.path, '${photoId}_thumb.jpg');
     final result = ImageResult(
       photoId: photoId,
       localPath: PhotoPaths.relativeMainPath(pieceId, photoId),
       thumbnailPath: PhotoPaths.relativeThumbnailPath(pieceId, photoId),
       dateTaken: dateTaken,
     );
+
+    // Protect the files and piece directory from any concurrent orphan sweep
+    // before touching disk; PieceWriter releases this after the SQLite insert
+    // commits (or after discardFiles on failure).
+    _inFlight?.trackPendingPhoto(pieceId, photoId);
     try {
+      final appDir = await getApplicationDocumentsDirectory();
+      final photoDir = Directory(p.join(appDir.path, 'photos', pieceId));
+      await photoDir.create(recursive: true);
+
+      final mainDiskPath = p.join(photoDir.path, '$photoId.jpg');
+      final thumbDiskPath = p.join(photoDir.path, '${photoId}_thumb.jpg');
       await _writeFile(mainDiskPath, mainBytes);
       await _writeFile(thumbDiskPath, thumbBytes);
     } catch (e, st) {
@@ -143,6 +160,7 @@ class ImageService {
         ),
       );
       await discardFiles(result);
+      _inFlight?.releasePendingPhoto(pieceId, photoId);
       rethrow;
     }
     return result;
@@ -159,21 +177,28 @@ class ImageService {
       return File(p.joinAll([docsPath!, ...storedPath.split('/')]));
     }
 
-    for (final path in [result.localPath, result.thumbnailPath]) {
-      try {
-        final file = await resolve(path);
-        if (await file.exists()) await file.delete();
-      } catch (e, st) {
-        debugPrint('ImageService: could not discard $path: $e');
-        unawaited(
-          _telemetry.recordNonFatal(
-            e,
-            st,
-            context: 'photo.discard_file',
-            skipIfOffline: false,
-          ),
-        );
+    try {
+      for (final path in [result.localPath, result.thumbnailPath]) {
+        try {
+          final file = await resolve(path);
+          if (await file.exists()) await _deleteFile(file);
+        } on PathNotFoundException {
+          // Already gone.
+        } catch (e, st) {
+          debugPrint('ImageService: could not discard $path: $e');
+          _onCleanupFailed?.call();
+          unawaited(
+            _telemetry.recordNonFatal(
+              e,
+              st,
+              context: 'photo.discard_file',
+              skipIfOffline: false,
+            ),
+          );
+        }
       }
+    } finally {
+      _inFlight?.releasePhotoId(result.photoId);
     }
   }
 
@@ -241,17 +266,46 @@ class ImageService {
   Future<void> deletePhotos(String pieceId) async {
     final appDir = await getApplicationDocumentsDirectory();
     final photoDir = Directory(p.join(appDir.path, 'photos', pieceId));
-    if (await photoDir.exists()) {
-      await photoDir.delete(recursive: true);
+    try {
+      if (await photoDir.exists()) {
+        await photoDir.delete(recursive: true);
+      }
+    } on PathNotFoundException {
+      // Already removed concurrently.
     }
   }
 
   Future<void> deletePhotoFiles(String pieceId, String photoId) async {
     final appDir = await getApplicationDocumentsDirectory();
-    final dir = p.join(appDir.path, 'photos', pieceId);
-    final main = File(p.join(dir, '$photoId.jpg'));
-    final thumb = File(p.join(dir, '${photoId}_thumb.jpg'));
-    if (await main.exists()) await main.delete();
-    if (await thumb.exists()) await thumb.delete();
+    final dir = Directory(p.join(appDir.path, 'photos', pieceId));
+    final main = File(p.join(dir.path, '$photoId.jpg'));
+    final thumb = File(p.join(dir.path, '${photoId}_thumb.jpg'));
+
+    Object? firstError;
+    StackTrace? firstStack;
+    for (final file in [main, thumb]) {
+      try {
+        if (await file.exists()) await _deleteFile(file);
+      } on PathNotFoundException {
+        // Already removed concurrently.
+      } catch (e, st) {
+        firstError ??= e;
+        firstStack ??= st;
+      }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStack!);
+    }
+
+    if (!(_inFlight?.isPieceProtected(pieceId) ?? false)) {
+      try {
+        if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
+          await dir.delete(recursive: false);
+        }
+      } catch (_) {
+        // Non-empty (e.g. concurrent capture) or transient I/O error; the
+        // orphan sweep removes empty piece directories on a later pass.
+      }
+    }
   }
 }
