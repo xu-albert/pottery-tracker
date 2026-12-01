@@ -198,7 +198,7 @@ void main() {
       uid: 'user-1',
     );
     await synced.timeout(const Duration(seconds: 5));
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     // On the iPad the user edits the piece's notes, and the iPad pushes.
     await firestore.doc('users/user-1/pieces/p1').update({
@@ -210,7 +210,7 @@ void main() {
       db.materialsDao,
       container.read(syncTriggerProvider),
     ).renameClay(clay.id, 'B-Mix');
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     final remote = await firestore.doc('users/user-1/pieces/p1').get();
     expect(remote['notes'], 'Glazed in celadon');
@@ -260,7 +260,7 @@ void main() {
       uid: 'user-1',
     );
     await synced.timeout(const Duration(seconds: 5));
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     // Writes whose own drains have not fired yet, so one drain reads them all.
     final pending = SyncTrigger(queue);
@@ -277,7 +277,7 @@ void main() {
     );
     await pending.afterPieceWrite('p1');
     release.complete();
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     final remote = await firestore.doc('users/user-1/pieces/p1').get();
     expect(remote['notes'], 'Glazed in celadon');
@@ -563,18 +563,20 @@ void main() {
       dir.deleteSync(recursive: true);
     });
     container.read(syncStateProvider.notifier);
+    final synced = _syncedOnce(container);
     container.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
       uid: 'user-1',
     );
 
+    await synced.timeout(const Duration(seconds: 5));
     await _until(
       () async =>
           (await firestore.doc('users/user-1/photos/ph1').get())
               .data()?['cloudUrl'] ==
           url,
     );
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
   });
 
   test('a photo URL repair preserves a remote dateTaken edit through the '
@@ -652,18 +654,20 @@ void main() {
       dir.deleteSync(recursive: true);
     });
     container.read(syncStateProvider.notifier);
+    final synced = _syncedOnce(container);
     container.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
       uid: 'user-1',
     );
 
+    await synced.timeout(const Duration(seconds: 5));
     await _until(
       () async =>
           (await firestore.doc('users/user-1/photos/ph1').get())
               .data()?['cloudUrl'] ==
           url,
     );
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     final remote = (await firestore.doc('users/user-1/photos/ph1').get())
         .data()!;
@@ -703,6 +707,15 @@ Future<void> _syncedOnce(ProviderContainer container) {
   });
   return synced.future;
 }
+
+/// Waits until queued work is empty and the notifier's trailing count refresh
+/// and idle transition have settled, so teardown does not close Drift mid-read.
+Future<void> _settled(ProviderContainer container, SyncQueue queue) => _until(
+  () async =>
+      (await queue.getAll()).isEmpty &&
+      container.read(syncStateProvider).status == SyncStatus.idle &&
+      container.read(syncStateProvider).pendingCount == 0,
+);
 
 Future<void> _until(Future<bool> Function() condition) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
