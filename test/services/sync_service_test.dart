@@ -999,27 +999,6 @@ void main() {
       expect(nullPhoto.sortOrder, 4);
     });
 
-    test('inserts a legacy remote photo doc missing dateTaken by falling back '
-        'to createdAt', () async {
-      await insertPiece(id: 'p1');
-      final created = DateTime(2025, 4, 1, 8, 30);
-      await col('photos').doc('ph-legacy-new').set({
-        'pieceId': 'p1',
-        'cloudUrl': 'https://example.test/ph-legacy-new.jpg',
-        'createdAt': Timestamp.fromDate(created),
-        'sortOrder': 1,
-        'updatedAt': Timestamp.fromDate(created),
-      });
-
-      await syncService.pullAll(_uid);
-
-      final photo = (await db.photosDao.getPhotoById('ph-legacy-new'))!;
-      expect(photo.dateTaken, created);
-      expect(photo.createdAt, created);
-      expect(photo.cloudUrl, 'https://example.test/ph-legacy-new.jpg');
-      expect(photo.sortOrder, 1);
-    });
-
     test('handles remotely deleted docs by removing from local DB', () async {
       // Insert local piece
       await insertPiece(id: 'p1', title: 'To Delete');

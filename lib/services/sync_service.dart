@@ -1408,11 +1408,6 @@ class SyncService {
     );
   }
 
-  /// Converts a Firestore [Timestamp] field to a local [DateTime], or returns
-  /// null when the field is absent, null, or not a [Timestamp].
-  static DateTime? _parseRemoteTimestamp(Object? value) =>
-      value is Timestamp ? value.toDate() : null;
-
   Future<void> _insertPhotoFromRemote(QueryDocumentSnapshot doc) async {
     final d = doc.data() as Map<String, dynamic>;
     final cloudUrl = d['cloudUrl'] as String?;
@@ -1423,13 +1418,6 @@ class SyncService {
     final hasThumb =
         paths.documentsPath != null &&
         paths.thumbnailFile(pieceId, doc.id).existsSync();
-    final createdAt =
-        _parseRemoteTimestamp(d['createdAt']) ??
-        _parseRemoteTimestamp(d['updatedAt']) ??
-        DateTime.now();
-    // Legacy remote docs without dateTaken fall back to createdAt so the
-    // non-nullable SQLite column stays valid without failing the pull.
-    final dateTaken = _parseRemoteTimestamp(d['dateTaken']) ?? createdAt;
 
     await _db.photosDao.insertPhoto(
       PhotosCompanion(
@@ -1438,8 +1426,8 @@ class SyncService {
         localPath: Value(localPath),
         thumbnailPath: hasThumb ? Value(thumbRel) : const Value.absent(),
         cloudUrl: Value(cloudUrl),
-        dateTaken: Value(dateTaken),
-        createdAt: Value(createdAt),
+        dateTaken: Value((d['dateTaken'] as Timestamp).toDate()),
+        createdAt: Value((d['createdAt'] as Timestamp).toDate()),
         sortOrder: Value(d['sortOrder'] as int? ?? 0),
       ),
     );
@@ -1448,7 +1436,7 @@ class SyncService {
   Future<void> _updatePhotoFromRemote(QueryDocumentSnapshot doc) async {
     final d = doc.data() as Map<String, dynamic>;
     final cloudUrl = d['cloudUrl'] as String?;
-    final dateTaken = _parseRemoteTimestamp(d['dateTaken']);
+    final dateTaken = (d['dateTaken'] as Timestamp?)?.toDate();
     await _db.photosDao.updatePhoto(
       PhotosCompanion(
         id: Value(doc.id),
