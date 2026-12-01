@@ -428,6 +428,39 @@ void main() {
 
       expect(await titleOn(dbA, 'p1'), 'Edited on B');
     });
+
+    test('a photo dateTaken edited on another device syncs on incremental '
+        'pull', () async {
+      final t0 = DateTime(2025, 2, 1, 10, 0);
+      final editedDate = DateTime(2025, 7, 4, 15, 30);
+      await insertPiece(dbB, 'p1', title: 'Vase', at: t0);
+      await dbB.photosDao.insertPhoto(
+        PhotosCompanion(
+          id: const Value('ph1'),
+          pieceId: const Value('p1'),
+          localPath: const Value('photos/p1/ph1.jpg'),
+          cloudUrl: const Value('https://example.test/ph1.jpg'),
+          dateTaken: Value(t0),
+          createdAt: Value(t0),
+          sortOrder: const Value(0),
+        ),
+      );
+      await b.pushPiece(_uid, 'p1');
+      await b.pushPhoto(_uid, 'ph1');
+
+      await a.pullAll(_uid);
+      expect((await dbA.photosDao.getPhotoById('ph1'))!.dateTaken, t0);
+
+      // Device B edits the photo's dateTaken and pushes.
+      await dbB.photosDao.updatePhoto(
+        PhotosCompanion(id: const Value('ph1'), dateTaken: Value(editedDate)),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await b.pushPhoto(_uid, 'ph1');
+
+      await a.pullChangedSince(_uid);
+      expect((await dbA.photosDao.getPhotoById('ph1'))!.dateTaken, editedDate);
+    });
   });
 
   group(
@@ -630,6 +663,50 @@ void main() {
         expect((await dbA.photosDao.getPhotoById('ph1'))!.sortOrder, 4);
       });
 
+      test('a photo dateTaken edit still queued is not reverted', () async {
+        final t0 = DateTime(2025, 1, 15, 10, 0);
+        final localEdited = DateTime(2025, 9, 1, 12, 0);
+        final remoteEdited = DateTime(2025, 6, 1, 12, 0);
+        await insertPiece(dbA, 'p1', at: t0);
+        await dbA.photosDao.insertPhoto(
+          PhotosCompanion(
+            id: const Value('ph1'),
+            pieceId: const Value('p1'),
+            localPath: const Value('/nowhere.jpg'),
+            dateTaken: Value(t0),
+            createdAt: Value(t0),
+            sortOrder: const Value(0),
+          ),
+        );
+        await a.pushPhoto(_uid, 'ph1');
+
+        // Another device pushes a different dateTaken while A has a queued
+        // local dateTaken edit.
+        await col('photos').doc('ph1').set({
+          'dateTaken': Timestamp.fromDate(remoteEdited),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        await dbA.photosDao.updatePhoto(
+          PhotosCompanion(
+            id: const Value('ph1'),
+            dateTaken: Value(localEdited),
+          ),
+        );
+        await queueA.enqueue(
+          const SyncQueueEntry(
+            operation: SyncOperation.pushPhoto,
+            entityId: 'ph1',
+          ),
+        );
+
+        await a.pullAll(_uid);
+
+        expect(
+          (await dbA.photosDao.getPhotoById('ph1'))!.dateTaken,
+          localEdited,
+        );
+      });
+
       test('a material rename still queued is not reverted', () async {
         await insertGlaze(dbA, 'g1', 'Celadon');
         await a.pushGlaze(_uid, 'g1');
@@ -796,6 +873,68 @@ void main() {
       expect(await queueA.getAll(), [republish]);
       await a.pushPhoto(_uid, 'ph1');
       expect((await col('photos').doc('ph1').get())['cloudUrl'], url);
+    });
+
+    test('a URL repair after a remote dateTaken edit preserves the remote '
+        'dateTaken instead of reverting it', () async {
+      await photoOnA();
+      await a.uploadPhotoFile(_uid, 'ph1');
+      final url = (await dbA.photosDao.getPhotoById('ph1'))!.cloudUrl;
+      expect(url, isNotNull);
+
+      final editedDate = DateTime(2025, 10, 5, 11, 0);
+      // An earlier version's pushPhoto from a device without the URL that also
+      // edited dateTaken.
+      await col('photos').doc('ph1').set({
+        'cloudUrl': null,
+        'dateTaken': Timestamp.fromDate(editedDate),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      await a.pullAll(_uid);
+
+      final local = (await dbA.photosDao.getPhotoById('ph1'))!;
+      expect(local.cloudUrl, url);
+      expect(local.dateTaken, editedDate);
+      expect(await queueA.getAll(), [
+        const SyncQueueEntry(
+          operation: SyncOperation.pushPhoto,
+          entityId: 'ph1',
+        ),
+      ]);
+
+      await a.pushPhoto(_uid, 'ph1');
+      final remote = (await col('photos').doc('ph1').get()).data()!;
+      expect(remote['cloudUrl'], url);
+      expect((remote['dateTaken'] as Timestamp).toDate(), editedDate);
+    });
+
+    test('a remote URL update carrying the same or updated dateTaken '
+        'preserves the remote dateTaken', () async {
+      await photoOnA();
+      await b.pullAll(_uid);
+      final initialDate = (await dbB.photosDao.getPhotoById('ph1'))!.dateTaken;
+
+      // URL published while dateTaken stays the same.
+      await a.uploadPhotoFile(_uid, 'ph1');
+      final url = (await col('photos').doc('ph1').get())['cloudUrl'];
+      await b.pullChangedSince(_uid);
+
+      var onB = (await dbB.photosDao.getPhotoById('ph1'))!;
+      expect(onB.cloudUrl, url);
+      expect(onB.dateTaken, initialDate);
+
+      // Remote URL repair carrying an updated dateTaken.
+      final updatedDate = DateTime(2025, 11, 12, 9, 15);
+      await col('photos').doc('ph1').set({
+        'cloudUrl': 'https://example.test/ph1-repaired.jpg',
+        'dateTaken': Timestamp.fromDate(updatedDate),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      await b.pullChangedSince(_uid);
+
+      onB = (await dbB.photosDao.getPhotoById('ph1'))!;
+      expect(onB.cloudUrl, 'https://example.test/ph1-repaired.jpg');
+      expect(onB.dateTaken, updatedDate);
     });
 
     test('a full pull recovers a URL an earlier version published without '

@@ -576,6 +576,101 @@ void main() {
     );
     await _until(() async => (await queue.getAll()).isEmpty);
   });
+
+  test('a photo URL repair preserves a remote dateTaken edit through the '
+      'automatic drain', () async {
+    SharedPreferences.setMockInitialValues({
+      '${SyncService.lastPulledAtPrefix}user-1': DateTime(
+        2026,
+      ).millisecondsSinceEpoch,
+    });
+    final dir = Directory.systemTemp.createTempSync('url_repair_date_');
+    final file = File('${dir.path}/ph1.jpg')..writeAsBytesSync([1, 2, 3]);
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final firestore = FakeFirebaseFirestore();
+    final queue = SyncQueue();
+    const url = 'https://example.test/ph1.jpg';
+    final created = DateTime(2026, 1, 1);
+    final editedDate = DateTime(2026, 4, 15, 13, 0);
+    await db.piecesDao.insertPiece(
+      PiecesCompanion(
+        id: const Value('p1'),
+        createdAt: Value(created),
+        updatedAt: Value(created),
+      ),
+    );
+    await db.photosDao.insertPhoto(
+      PhotosCompanion(
+        id: const Value('ph1'),
+        pieceId: const Value('p1'),
+        localPath: Value(file.path),
+        cloudUrl: const Value(url),
+        dateTaken: Value(created),
+        createdAt: Value(created),
+      ),
+    );
+    // Another device edited dateTaken while overwriting cloudUrl with null.
+    await firestore.doc('users/user-1/photos/ph1').set({
+      'pieceId': 'p1',
+      'cloudUrl': null,
+      'dateTaken': Timestamp.fromDate(editedDate),
+      'createdAt': Timestamp.fromDate(created),
+      'sortOrder': 0,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(
+          (_) => AuthNotifier.withState(
+            const AuthState(status: AuthStatus.unauthenticated),
+          ),
+        ),
+        syncQueueProvider.overrideWithValue(queue),
+        syncServiceProvider.overrideWith(
+          (ref) => SyncService(
+            db,
+            firestore,
+            MockFirebaseStorage(),
+            queue: queue,
+            trigger: ref.watch(syncTriggerProvider),
+          ),
+        ),
+        syncStateProvider.overrideWith(
+          (ref) => SyncNotifier(
+            ref,
+            queue,
+            ref.watch(syncServiceProvider),
+            clock: const _ImmediateClock(),
+          ),
+        ),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+      dir.deleteSync(recursive: true);
+    });
+    container.read(syncStateProvider.notifier);
+    container.read(authProvider.notifier).state = const AuthState(
+      status: AuthStatus.authenticated,
+      uid: 'user-1',
+    );
+
+    await _until(
+      () async =>
+          (await firestore.doc('users/user-1/photos/ph1').get())
+              .data()?['cloudUrl'] ==
+          url,
+    );
+    await _until(() async => (await queue.getAll()).isEmpty);
+
+    final remote = (await firestore.doc('users/user-1/photos/ph1').get())
+        .data()!;
+    expect(remote['cloudUrl'], url);
+    expect((remote['dateTaken'] as Timestamp).toDate(), editedDate);
+    expect((await db.photosDao.getPhotoById('ph1'))!.dateTaken, editedDate);
+  });
 }
 
 ProviderContainer _container(SyncQueue queue, SyncService service) =>
