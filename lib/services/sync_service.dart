@@ -1436,12 +1436,16 @@ class SyncService {
   Future<void> _updatePhotoFromRemote(QueryDocumentSnapshot doc) async {
     final d = doc.data() as Map<String, dynamic>;
     final cloudUrl = d['cloudUrl'] as String?;
+    final dateTaken = (d['dateTaken'] as Timestamp?)?.toDate();
     await _db.photosDao.updatePhoto(
       PhotosCompanion(
         id: Value(doc.id),
         // A URL is final once published; a remote null only means the doc
         // was last written by a device that had not learned it.
         cloudUrl: cloudUrl != null ? Value(cloudUrl) : const Value.absent(),
+        // Apply remote dateTaken when present; keep the existing non-nullable
+        // local dateTaken if an older or partial remote doc omits it.
+        dateTaken: dateTaken != null ? Value(dateTaken) : const Value.absent(),
         sortOrder: Value(d['sortOrder'] as int? ?? 0),
       ),
     );

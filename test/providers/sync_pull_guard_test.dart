@@ -12,6 +12,7 @@ import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/services/material_writer.dart';
+import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:pottery_tracker/services/sync_trigger.dart';
@@ -66,10 +67,7 @@ void main() {
     });
 
     final container = _container(queue, service);
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-    });
+    addTearDown(() => _disposeAndClose(container, service, db));
     // The spinner stops once the pushes are dispatched; the verdict is the
     // state the pull publishes after them.
     final finished = Completer<SyncState>();
@@ -108,7 +106,7 @@ void main() {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final firestore = FakeFirebaseFirestore();
     final queue = SyncQueue();
-    final service = SyncService(
+    final service = _TrackedSyncService(
       db,
       firestore,
       MockFirebaseStorage(),
@@ -125,10 +123,7 @@ void main() {
     );
 
     final container = _container(queue, service);
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-    });
+    addTearDown(() => _disposeAndClose(container, service, db));
     final synced = Completer<void>();
     final sub = container.listen(syncStateProvider, (_, next) {
       if (next.lastSyncedAt != null && !synced.isCompleted) synced.complete();
@@ -169,7 +164,7 @@ void main() {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final firestore = FakeFirebaseFirestore();
     final queue = SyncQueue();
-    final service = SyncService(
+    final service = _TrackedSyncService(
       db,
       firestore,
       MockFirebaseStorage(),
@@ -188,17 +183,14 @@ void main() {
     );
 
     final container = _container(queue, service);
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-    });
+    addTearDown(() => _disposeAndClose(container, service, db));
     final synced = _syncedOnce(container);
     container.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
       uid: 'user-1',
     );
     await synced.timeout(const Duration(seconds: 5));
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     // On the iPad the user edits the piece's notes, and the iPad pushes.
     await firestore.doc('users/user-1/pieces/p1').update({
@@ -210,7 +202,7 @@ void main() {
       db.materialsDao,
       container.read(syncTriggerProvider),
     ).renameClay(clay.id, 'B-Mix');
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     final remote = await firestore.doc('users/user-1/pieces/p1').get();
     expect(remote['notes'], 'Glazed in celadon');
@@ -250,17 +242,14 @@ void main() {
     );
 
     final container = _container(queue, service);
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-    });
+    addTearDown(() => _disposeAndClose(container, service, db));
     final synced = _syncedOnce(container);
     container.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
       uid: 'user-1',
     );
     await synced.timeout(const Duration(seconds: 5));
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     // Writes whose own drains have not fired yet, so one drain reads them all.
     final pending = SyncTrigger(queue);
@@ -277,7 +266,7 @@ void main() {
     );
     await pending.afterPieceWrite('p1');
     release.complete();
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
 
     final remote = await firestore.doc('users/user-1/pieces/p1').get();
     expect(remote['notes'], 'Glazed in celadon');
@@ -319,10 +308,7 @@ void main() {
     }
 
     final container = _container(queue, service);
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-    });
+    addTearDown(() => _disposeAndClose(container, service, db));
     final synced = Completer<void>();
     final sub = container.listen(syncStateProvider, (_, next) {
       if (next.lastSyncedAt != null && !synced.isCompleted) synced.complete();
@@ -359,7 +345,7 @@ void main() {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final firestore = FakeFirebaseFirestore();
     final queue = SyncQueue();
-    final service = SyncService(
+    final service = _TrackedSyncService(
       db,
       firestore,
       MockFirebaseStorage(),
@@ -405,10 +391,7 @@ void main() {
     await db.materialsDao.setTagsForPiece('p1', ['t1'], touchUpdatedAt: false);
 
     final container = _container(queue, service);
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-    });
+    addTearDown(() => _disposeAndClose(container, service, db));
     final synced = _syncedOnce(container);
     container.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
@@ -445,15 +428,23 @@ void main() {
         );
 
     final interruptedQueue = SyncQueue();
-    final interrupted = _container(
-      interruptedQueue,
-      _InterruptedSnapshotService(
-        db,
-        firestore,
-        MockFirebaseStorage(),
-        queue: interruptedQueue,
-      ),
+    final interruptedService = _InterruptedSnapshotService(
+      db,
+      firestore,
+      MockFirebaseStorage(),
+      queue: interruptedQueue,
     );
+    final interrupted = _container(interruptedQueue, interruptedService);
+    var interruptedDisposed = false;
+    Future<void> disposeInterrupted() async {
+      if (!interruptedDisposed) {
+        interruptedDisposed = true;
+        interrupted.dispose();
+      }
+      await interruptedService.waitForPendingReads();
+    }
+
+    addTearDown(disposeInterrupted);
     final failed = Completer<void>();
     final sub = interrupted.listen(syncStateProvider, (_, next) {
       if (next.status == SyncStatus.error && !failed.isCompleted) {
@@ -466,10 +457,10 @@ void main() {
     );
     await failed.future.timeout(const Duration(seconds: 5));
     sub.close();
-    interrupted.dispose();
+    await disposeInterrupted();
 
     final queue = SyncQueue();
-    final service = SyncService(
+    final service = _TrackedSyncService(
       db,
       firestore,
       MockFirebaseStorage(),
@@ -477,7 +468,10 @@ void main() {
     );
     expect(await service.getLastPulledAt('user-1'), isNull);
     final relaunched = _container(queue, service);
-    addTearDown(relaunched.dispose);
+    addTearDown(() async {
+      relaunched.dispose();
+      await service.waitForPendingReads();
+    });
     final synced = _syncedOnce(relaunched);
     relaunched.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
@@ -539,12 +533,13 @@ void main() {
         ),
         syncQueueProvider.overrideWithValue(queue),
         syncServiceProvider.overrideWith(
-          (ref) => SyncService(
+          (ref) => _TrackedSyncService(
             db,
             firestore,
             MockFirebaseStorage(),
             queue: queue,
             trigger: ref.watch(syncTriggerProvider),
+            photoPaths: PhotoPaths(dir.path),
           ),
         ),
         syncStateProvider.overrideWith(
@@ -557,24 +552,118 @@ void main() {
         ),
       ],
     );
-    addTearDown(() async {
-      container.dispose();
-      await db.close();
-      dir.deleteSync(recursive: true);
-    });
+    final service = container.read(syncServiceProvider) as _TrackedSyncService;
+    addTearDown(() => _disposeAndClose(container, service, db, dir: dir));
     container.read(syncStateProvider.notifier);
+    final synced = _syncedOnce(container);
     container.read(authProvider.notifier).state = const AuthState(
       status: AuthStatus.authenticated,
       uid: 'user-1',
     );
 
+    await synced.timeout(const Duration(seconds: 5));
     await _until(
       () async =>
           (await firestore.doc('users/user-1/photos/ph1').get())
               .data()?['cloudUrl'] ==
           url,
     );
-    await _until(() async => (await queue.getAll()).isEmpty);
+    await _settled(container, queue);
+  });
+
+  test('a photo URL repair preserves a remote dateTaken edit through the '
+      'automatic drain', () async {
+    SharedPreferences.setMockInitialValues({
+      '${SyncService.lastPulledAtPrefix}user-1': DateTime(
+        2026,
+      ).millisecondsSinceEpoch,
+    });
+    final dir = Directory.systemTemp.createTempSync('url_repair_date_');
+    final file = File('${dir.path}/ph1.jpg')..writeAsBytesSync([1, 2, 3]);
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final firestore = FakeFirebaseFirestore();
+    final queue = SyncQueue();
+    const url = 'https://example.test/ph1.jpg';
+    final created = DateTime(2026, 1, 1);
+    final editedDate = DateTime(2026, 4, 15, 13, 0);
+    await db.piecesDao.insertPiece(
+      PiecesCompanion(
+        id: const Value('p1'),
+        createdAt: Value(created),
+        updatedAt: Value(created),
+      ),
+    );
+    await db.photosDao.insertPhoto(
+      PhotosCompanion(
+        id: const Value('ph1'),
+        pieceId: const Value('p1'),
+        localPath: Value(file.path),
+        cloudUrl: const Value(url),
+        dateTaken: Value(created),
+        createdAt: Value(created),
+      ),
+    );
+    // Another device edited dateTaken while overwriting cloudUrl with null.
+    await firestore.doc('users/user-1/photos/ph1').set({
+      'pieceId': 'p1',
+      'cloudUrl': null,
+      'dateTaken': Timestamp.fromDate(editedDate),
+      'createdAt': Timestamp.fromDate(created),
+      'sortOrder': 0,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(
+          (_) => AuthNotifier.withState(
+            const AuthState(status: AuthStatus.unauthenticated),
+          ),
+        ),
+        syncQueueProvider.overrideWithValue(queue),
+        syncServiceProvider.overrideWith(
+          (ref) => _TrackedSyncService(
+            db,
+            firestore,
+            MockFirebaseStorage(),
+            queue: queue,
+            trigger: ref.watch(syncTriggerProvider),
+            photoPaths: PhotoPaths(dir.path),
+          ),
+        ),
+        syncStateProvider.overrideWith(
+          (ref) => SyncNotifier(
+            ref,
+            queue,
+            ref.watch(syncServiceProvider),
+            clock: const _ImmediateClock(),
+          ),
+        ),
+      ],
+    );
+    final service = container.read(syncServiceProvider) as _TrackedSyncService;
+    addTearDown(() => _disposeAndClose(container, service, db, dir: dir));
+    container.read(syncStateProvider.notifier);
+    final synced = _syncedOnce(container);
+    container.read(authProvider.notifier).state = const AuthState(
+      status: AuthStatus.authenticated,
+      uid: 'user-1',
+    );
+
+    await synced.timeout(const Duration(seconds: 5));
+    await _until(
+      () async =>
+          (await firestore.doc('users/user-1/photos/ph1').get())
+              .data()?['cloudUrl'] ==
+          url,
+    );
+    await _settled(container, queue);
+
+    final remote = (await firestore.doc('users/user-1/photos/ph1').get())
+        .data()!;
+    expect(remote['cloudUrl'], url);
+    expect((remote['dateTaken'] as Timestamp).toDate(), editedDate);
+    expect((await db.photosDao.getPhotoById('ph1'))!.dateTaken, editedDate);
   });
 }
 
@@ -609,6 +698,27 @@ Future<void> _syncedOnce(ProviderContainer container) {
   return synced.future;
 }
 
+Future<void> _disposeAndClose(
+  ProviderContainer container,
+  _TrackedSyncService service,
+  AppDatabase db, {
+  Directory? dir,
+}) async {
+  container.dispose();
+  await service.waitForPendingReads();
+  await db.close();
+  dir?.deleteSync(recursive: true);
+}
+
+/// Waits until queued work is empty and the notifier is idle with zero pending
+/// work.
+Future<void> _settled(ProviderContainer container, SyncQueue queue) => _until(
+  () async =>
+      (await queue.getAll()).isEmpty &&
+      container.read(syncStateProvider).status == SyncStatus.idle &&
+      container.read(syncStateProvider).pendingCount == 0,
+);
+
 Future<void> _until(Future<bool> Function() condition) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
   while (!await condition()) {
@@ -617,9 +727,42 @@ Future<void> _until(Future<bool> Function() condition) async {
   }
 }
 
+class _TrackedSyncService extends SyncService {
+  _TrackedSyncService(
+    super.db,
+    super.firestore,
+    super.storage, {
+    super.queue,
+    super.trigger,
+    PhotoPaths? photoPaths,
+  }) : super(photoPaths: photoPaths ?? PhotoPaths(Directory.systemTemp.path));
+
+  final _inFlightPendingReads = <Future<void>>{};
+
+  @override
+  Future<Set<String>> pendingPhotoUploadIds() {
+    late final Future<Set<String>> read;
+    read = super.pendingPhotoUploadIds().whenComplete(() {
+      _inFlightPendingReads.remove(read);
+    });
+    _inFlightPendingReads.add(read);
+    return read;
+  }
+
+  Future<void> waitForPendingReads() async {
+    while (_inFlightPendingReads.isNotEmpty) {
+      await Future.wait(
+        List.of(
+          _inFlightPendingReads,
+        ).map((read) => read.then<void>((_) {}, onError: (_) {})),
+      );
+    }
+  }
+}
+
 /// Fails staging its first snapshot, standing in for the app dying between a
 /// first sync's pull and the snapshot reaching the queue.
-class _InterruptedSnapshotService extends SyncService {
+class _InterruptedSnapshotService extends _TrackedSyncService {
   _InterruptedSnapshotService(
     super.db,
     super.firestore,
@@ -635,7 +778,7 @@ class _InterruptedSnapshotService extends SyncService {
 
 /// Holds every glaze-link push while [hold] is set, standing in for one a
 /// slow or flapping connection keeps in the air.
-class _HeldLinksService extends SyncService {
+class _HeldLinksService extends _TrackedSyncService {
   _HeldLinksService(super.db, super.firestore, super.storage, {super.queue});
 
   Future<void>? hold;
@@ -654,7 +797,7 @@ class _HeldLinksService extends SyncService {
 
 /// Holds every piece push until [release] completes, standing in for writes a
 /// dropped connection keeps from the server.
-class _HeldPushService extends SyncService {
+class _HeldPushService extends _TrackedSyncService {
   _HeldPushService(super.db, super.firestore, super.storage, {super.queue});
 
   final heldPushes = <String>[];
@@ -672,7 +815,7 @@ class _HeldPushService extends SyncService {
   }
 }
 
-class _RefusedPushService extends SyncService {
+class _RefusedPushService extends _TrackedSyncService {
   _RefusedPushService(super.db, super.firestore, super.storage, {super.queue});
 
   int pushAttempts = 0;

@@ -910,6 +910,95 @@ void main() {
       expect(downloads.lookups, ['https://example.test/ph1.jpg']);
     });
 
+    test('updates existing photo dateTaken from remote Timestamp (including '
+        'UTC normalization)', () async {
+      await insertPiece(id: 'p1');
+      final originalDate = DateTime(2025, 1, 10, 9, 0);
+      await db.photosDao.insertPhoto(
+        PhotosCompanion(
+          id: const Value('ph1'),
+          pieceId: const Value('p1'),
+          localPath: const Value('photos/p1/ph1.jpg'),
+          cloudUrl: const Value('https://example.test/ph1.jpg'),
+          dateTaken: Value(originalDate),
+          createdAt: Value(originalDate),
+          sortOrder: const Value(0),
+        ),
+      );
+
+      final updatedUtc = DateTime.utc(2025, 5, 20, 14, 30, 15);
+      await col('photos').doc('ph1').set({
+        'pieceId': 'p1',
+        'cloudUrl': 'https://example.test/ph1.jpg',
+        'dateTaken': Timestamp.fromDate(updatedUtc),
+        'createdAt': Timestamp.fromDate(originalDate),
+        'sortOrder': 2,
+        'updatedAt': Timestamp.fromDate(DateTime(2025, 6, 1)),
+      });
+
+      await syncService.pullAll(_uid);
+
+      final photo = (await db.photosDao.getPhotoById('ph1'))!;
+      expect(photo.dateTaken.isAtSameMomentAs(updatedUtc), isTrue);
+      expect(photo.dateTaken, updatedUtc.toLocal());
+      expect(photo.sortOrder, 2);
+    });
+
+    test('preserves existing local dateTaken when a legacy remote photo doc '
+        'omits or nulls dateTaken', () async {
+      await insertPiece(id: 'p1');
+      final localDate1 = DateTime(2025, 2, 14, 12, 0);
+      final localDate2 = DateTime(2025, 3, 18, 15, 0);
+      await db.photosDao.insertPhoto(
+        PhotosCompanion(
+          id: const Value('ph-absent'),
+          pieceId: const Value('p1'),
+          localPath: const Value('photos/p1/ph-absent.jpg'),
+          dateTaken: Value(localDate1),
+          createdAt: Value(localDate1),
+          sortOrder: const Value(0),
+        ),
+      );
+      await db.photosDao.insertPhoto(
+        PhotosCompanion(
+          id: const Value('ph-null'),
+          pieceId: const Value('p1'),
+          localPath: const Value('photos/p1/ph-null.jpg'),
+          dateTaken: Value(localDate2),
+          createdAt: Value(localDate2),
+          sortOrder: const Value(1),
+        ),
+      );
+
+      await col('photos').doc('ph-absent').set({
+        'pieceId': 'p1',
+        'cloudUrl': 'https://example.test/ph-absent.jpg',
+        'createdAt': Timestamp.fromDate(localDate1),
+        'sortOrder': 3,
+        'updatedAt': Timestamp.fromDate(DateTime(2025, 6, 1)),
+      });
+      await col('photos').doc('ph-null').set({
+        'pieceId': 'p1',
+        'cloudUrl': 'https://example.test/ph-null.jpg',
+        'dateTaken': null,
+        'createdAt': Timestamp.fromDate(localDate2),
+        'sortOrder': 4,
+        'updatedAt': Timestamp.fromDate(DateTime(2025, 6, 1)),
+      });
+
+      await syncService.pullAll(_uid);
+
+      final absentPhoto = (await db.photosDao.getPhotoById('ph-absent'))!;
+      expect(absentPhoto.dateTaken, localDate1);
+      expect(absentPhoto.cloudUrl, 'https://example.test/ph-absent.jpg');
+      expect(absentPhoto.sortOrder, 3);
+
+      final nullPhoto = (await db.photosDao.getPhotoById('ph-null'))!;
+      expect(nullPhoto.dateTaken, localDate2);
+      expect(nullPhoto.cloudUrl, 'https://example.test/ph-null.jpg');
+      expect(nullPhoto.sortOrder, 4);
+    });
+
     test('handles remotely deleted docs by removing from local DB', () async {
       // Insert local piece
       await insertPiece(id: 'p1', title: 'To Delete');
@@ -1912,6 +2001,59 @@ void main() {
           entityId: 'ph1',
         ),
       ]);
+    });
+
+    test('canonical Storage URL recovery preserves a remote dateTaken update '
+        'when re-pushing the repaired URL', () async {
+      final queue = SyncQueue();
+      final trigger = SyncTrigger(queue);
+      final scripted = _ScriptedStorage();
+      final canonicalPath = SyncService.photoStoragePath(_uid, 'p1', 'ph1');
+      final bytes = Uint8List.fromList([42, 43, 44]);
+      await scripted.ref(canonicalPath).putData(bytes);
+      final liveUrl = await scripted.ref(canonicalPath).getDownloadURL();
+
+      final service = SyncService(
+        db,
+        firestore,
+        scripted,
+        queue: queue,
+        trigger: trigger,
+        photoPaths: PhotoPaths(docsDir.path),
+        compress: passthroughThumb,
+      );
+      await insertPiece(id: 'p1');
+      final originalDate = DateTime(2025, 1, 1);
+      final editedDate = DateTime(2025, 8, 12, 16, 0);
+      await db.photosDao.insertPhoto(
+        PhotosCompanion(
+          id: const Value('ph1'),
+          pieceId: const Value('p1'),
+          localPath: const Value('photos/p1/ph1.jpg'),
+          cloudUrl: const Value(null),
+          dateTaken: Value(originalDate),
+          createdAt: Value(originalDate),
+        ),
+      );
+      await col('photos').doc('ph1').set({
+        'pieceId': 'p1',
+        'cloudUrl': null,
+        'dateTaken': Timestamp.fromDate(editedDate),
+        'createdAt': Timestamp.fromDate(originalDate),
+        'sortOrder': 0,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      await service.pullChangedSince(_uid);
+
+      final updated = (await db.photosDao.getPhotoById('ph1'))!;
+      expect(updated.cloudUrl, liveUrl);
+      expect(updated.dateTaken, editedDate);
+
+      await service.pushPhoto(_uid, 'ph1');
+      final remote = (await col('photos').doc('ph1').get()).data()! as Map;
+      expect(remote['cloudUrl'], liveUrl);
+      expect((remote['dateTaken'] as Timestamp).toDate(), editedDate);
     });
 
     test(
