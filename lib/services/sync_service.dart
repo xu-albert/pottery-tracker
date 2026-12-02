@@ -716,43 +716,72 @@ class SyncService {
     }, SetOptions(merge: true));
   }
 
-  Future<void> pushPieceGlazes(String uid, String pieceId) async {
-    final col = _col(uid, 'pieceGlazes');
-    final existing = await col
-        .where('pieceId', isEqualTo: pieceId)
-        .get(const GetOptions(source: Source.server));
-    final glazes = await _db.materialsDao.getGlazesForPiece(pieceId);
-    final desired = <String, Map<String, Object>>{};
-    for (var i = 0; i < glazes.length; i++) {
-      final id = _junctionDocumentId(pieceId, glazes[i].id);
-      desired[id] = {
-        'pieceId': pieceId,
-        'glazeOptionId': glazes[i].id,
-        'sortOrder': i,
-      };
-    }
-    final batch = _firestore.batch();
-    for (final doc in existing.docs) {
-      if (!desired.containsKey(doc.id)) batch.delete(doc.reference);
-    }
-    for (final entry in desired.entries) {
-      batch.set(col.doc(entry.key), entry.value);
-    }
-    await batch.commit();
-  }
+  /// Field on each `pieces/{pieceId}` document carrying the server timestamp of
+  /// the last explicit glaze-link sync for that piece. Absent on legacy or
+  /// unmigrated piece docs; its presence lets a pull distinguish an explicitly
+  /// emptied glaze set from a remote piece whose links were never synced.
+  static const glazesUpdatedAtField = 'glazesUpdatedAt';
 
-  Future<void> pushPieceTags(String uid, String pieceId) async {
-    final col = _col(uid, 'pieceTags');
+  /// Field on each `pieces/{pieceId}` document carrying the server timestamp of
+  /// the last explicit tag-link sync for that piece. See [glazesUpdatedAtField].
+  static const tagsUpdatedAtField = 'tagsUpdatedAt';
+
+  Future<void> pushPieceGlazes(String uid, String pieceId) =>
+      _pushPieceJunctions(
+        uid,
+        pieceId,
+        collection: 'pieceGlazes',
+        optionField: 'glazeOptionId',
+        updatedAtField: glazesUpdatedAtField,
+        readLocalOptionIds: () async {
+          final glazes = await _db.materialsDao.getGlazesForPiece(pieceId);
+          return [for (final glaze in glazes) glaze.id];
+        },
+      );
+
+  Future<void> pushPieceTags(String uid, String pieceId) => _pushPieceJunctions(
+    uid,
+    pieceId,
+    collection: 'pieceTags',
+    optionField: 'tagOptionId',
+    updatedAtField: tagsUpdatedAtField,
+    readLocalOptionIds: () async {
+      final tags = await _db.materialsDao.getTagsForPiece(pieceId);
+      return [for (final tag in tags) tag.id];
+    },
+  );
+
+  /// Atomically replaces a piece's junction documents in [collection] and, when
+  /// the piece document exists and is live on the server, stamps
+  /// [updatedAtField] and `updatedAt` on `pieces/{pieceId}` in the same batch.
+  ///
+  /// Stamping [updatedAtField] lets pulling devices distinguish an explicitly
+  /// cleared link set (zero junction docs + timestamp present) from an
+  /// unmigrated remote piece that never synced junction docs (timestamp absent),
+  /// while bumping `updatedAt` ensures incremental pulls observe the clear.
+  Future<void> _pushPieceJunctions(
+    String uid,
+    String pieceId, {
+    required String collection,
+    required String optionField,
+    required String updatedAtField,
+    required Future<List<String>> Function() readLocalOptionIds,
+  }) async {
+    final col = _col(uid, collection);
     final existing = await col
         .where('pieceId', isEqualTo: pieceId)
         .get(const GetOptions(source: Source.server));
-    final tags = await _db.materialsDao.getTagsForPiece(pieceId);
+    final pieceRef = _col(uid, 'pieces').doc(pieceId);
+    final pieceSnap = await pieceRef.get(
+      const GetOptions(source: Source.server),
+    );
+    final optionIds = await readLocalOptionIds();
     final desired = <String, Map<String, Object>>{};
-    for (var i = 0; i < tags.length; i++) {
-      final id = _junctionDocumentId(pieceId, tags[i].id);
+    for (var i = 0; i < optionIds.length; i++) {
+      final id = _junctionDocumentId(pieceId, optionIds[i]);
       desired[id] = {
         'pieceId': pieceId,
-        'tagOptionId': tags[i].id,
+        optionField: optionIds[i],
         'sortOrder': i,
       };
     }
@@ -762,6 +791,13 @@ class SyncService {
     }
     for (final entry in desired.entries) {
       batch.set(col.doc(entry.key), entry.value);
+    }
+    final pieceData = pieceSnap.data() as Map<String, dynamic>?;
+    if (pieceSnap.exists && pieceData?['deletedAt'] == null) {
+      batch.update(pieceRef, {
+        updatedAtField: FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     }
     await batch.commit();
   }
@@ -991,6 +1027,8 @@ class SyncService {
     final watermarks = <String, DateTime>{};
     final inCloud = <SyncQueueEntry>{};
     final queriedAt = await _serverNow(uid);
+    final explicitlyUpdatedGlazes = <String, DateTime?>{};
+    final explicitlyUpdatedTags = <String, DateTime?>{};
 
     for (final collection in _pulledCollections) {
       final from = full ? null : _collectionWatermark(prefs, uid, collection);
@@ -1026,6 +1064,13 @@ class SyncService {
               entityId: doc.id,
             ),
           ]);
+          final remoteUpdatedAt = (data['updatedAt'] as Timestamp?)?.toDate();
+          if (data[glazesUpdatedAtField] is Timestamp) {
+            explicitlyUpdatedGlazes[doc.id] = remoteUpdatedAt;
+          }
+          if (data[tagsUpdatedAtField] is Timestamp) {
+            explicitlyUpdatedTags[doc.id] = remoteUpdatedAt;
+          }
         }
         final applied =
             !isQueued(push) &&
@@ -1039,20 +1084,31 @@ class SyncService {
       watermarks[collection] = _nextWatermark(from, snap.docs, queriedAt, held);
     }
 
-    await _pullJunctions(
+    final heldGlazes = await _pullJunctions(
       uid,
       'pieceGlazes',
       optionField: 'glazeOptionId',
       pushOperation: SyncOperation.pushPieceGlazes,
       pieceStamps: pieceStamps,
+      explicitlyUpdatedPieces: explicitlyUpdatedGlazes,
     );
-    await _pullJunctions(
+    final heldTags = await _pullJunctions(
       uid,
       'pieceTags',
       optionField: 'tagOptionId',
       pushOperation: SyncOperation.pushPieceTags,
       pieceStamps: pieceStamps,
+      explicitlyUpdatedPieces: explicitlyUpdatedTags,
     );
+    final heldJunctionClear = _earlierOf(heldGlazes, heldTags);
+    if (heldJunctionClear != null) {
+      final current = watermarks['pieces'];
+      if (current != null && !current.isBefore(heldJunctionClear)) {
+        watermarks['pieces'] = heldJunctionClear.subtract(
+          const Duration(microseconds: 1),
+        );
+      }
+    }
 
     // Saved only once the whole pull succeeded: a pull that throws part-way
     // reads the same docs again next time, which the merges tolerate.
@@ -1191,14 +1247,32 @@ class SyncService {
         ),
       };
 
+  static DateTime? _earlierOf(DateTime? a, DateTime? b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.isBefore(b) ? a : b;
+  }
+
   /// Junctions have no `updatedAt`, so every pull reads them in full; a set
   /// skipped here is simply looked at again next time.
-  Future<void> _pullJunctions(
+  ///
+  /// Pieces in [explicitlyUpdatedPieces] carry an explicit link-sync timestamp
+  /// (`glazesUpdatedAt` / `tagsUpdatedAt`) on their remote piece doc: when
+  /// such a piece has no live junction docs, its local links are explicitly
+  /// cleared to empty. Pieces absent from both [collection] and
+  /// [explicitlyUpdatedPieces] (e.g., legacy/unmigrated remote pieces) keep
+  /// their local links untouched.
+  ///
+  /// Returns the earliest remote piece `updatedAt` among explicit clears that
+  /// were skipped (due to queued work or a mid-pull local edit), so the caller
+  /// holds the `pieces` watermark behind it for the next incremental pull.
+  Future<DateTime?> _pullJunctions(
     String uid,
     String collection, {
     required String optionField,
     required SyncOperation pushOperation,
     required Map<String, DateTime> pieceStamps,
+    required Map<String, DateTime?> explicitlyUpdatedPieces,
   }) async {
     final isQueued = await _queuedCheck();
     final snap = await _col(
@@ -1212,7 +1286,32 @@ class SyncService {
       if (pieceId == null) continue;
       byPiece.putIfAbsent(pieceId, () => []).add(data!);
     }
-    for (final MapEntry(key: pieceId, value: docs) in byPiece.entries) {
+    final pieceIds = {...byPiece.keys, ...explicitlyUpdatedPieces.keys};
+    DateTime? held;
+    void holdFor(String pieceId) {
+      held = _earlierOf(held, explicitlyUpdatedPieces[pieceId]);
+    }
+
+    for (final pieceId in pieceIds) {
+      final docs = byPiece[pieceId];
+      final List<String> remoteIds;
+      if (docs != null) {
+        docs.sort(
+          (a, b) => (a['sortOrder'] as int? ?? 0).compareTo(
+            b['sortOrder'] as int? ?? 0,
+          ),
+        );
+        remoteIds = [
+          for (final data in docs)
+            if (data[optionField] case final String optionId) optionId,
+        ];
+      } else {
+        remoteIds = const [];
+      }
+      final isExplicitClear =
+          remoteIds.isEmpty && explicitlyUpdatedPieces.containsKey(pieceId);
+      if (remoteIds.isEmpty && !isExplicitClear) continue;
+
       if (isQueued(
             SyncQueueEntry(operation: pushOperation, entityId: pieceId),
           ) ||
@@ -1222,25 +1321,21 @@ class SyncService {
               entityId: pieceId,
             ),
           )) {
+        if (isExplicitClear) holdFor(pieceId);
         continue;
       }
-      docs.sort(
-        (a, b) => (a['sortOrder'] as int? ?? 0).compareTo(
-          b['sortOrder'] as int? ?? 0,
-        ),
-      );
-      final remoteIds = [
-        for (final data in docs)
-          if (data[optionField] case final String optionId) optionId,
-      ];
-      if (remoteIds.isEmpty) continue;
-      await _mergeRemoteJunctions(
+
+      final applied = await _mergeRemoteJunctions(
         collection,
         pieceId,
         remoteIds,
         pieceStamps[pieceId],
       );
+      if (!applied && isExplicitClear) {
+        holdFor(pieceId);
+      }
     }
+    return held;
   }
 
   // ════════════════════════════════════════════
@@ -1315,19 +1410,19 @@ class SyncService {
   /// rebuilds its `glazes` or `tags` text from the option names this pull
   /// brought in, unless the piece changed locally since [expectedStamp] was
   /// read: every local link edit moves the piece's `updatedAt`, and this
-  /// pull's own writes do not.
-  Future<void> _mergeRemoteJunctions(
+  /// pull's own writes do not. Answers whether the links were applied.
+  Future<bool> _mergeRemoteJunctions(
     String collection,
     String pieceId,
     List<String> remoteIds,
     DateTime? expectedStamp,
   ) async {
-    if (expectedStamp == null) return;
+    if (expectedStamp == null) return false;
     final materials = _db.materialsDao;
-    await _db.transaction(() async {
+    return _db.transaction(() async {
       final piece = await _db.piecesDao.getPieceById(pieceId);
       if (piece == null || !piece.updatedAt.isAtSameMomentAs(expectedStamp)) {
-        return;
+        return false;
       }
       if (collection == 'pieceGlazes') {
         await materials.setGlazesForPiece(
@@ -1342,6 +1437,7 @@ class SyncService {
           touchUpdatedAt: false,
         );
       }
+      return true;
     });
   }
 
