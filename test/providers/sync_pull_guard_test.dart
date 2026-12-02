@@ -752,9 +752,9 @@ class _TrackedSyncService extends SyncService {
   Future<void> waitForPendingReads() async {
     while (_inFlightPendingReads.isNotEmpty) {
       await Future.wait(
-        List.of(_inFlightPendingReads).map(
-          (read) => read.then<void>((_) {}, onError: (_) {}),
-        ),
+        List.of(
+          _inFlightPendingReads,
+        ).map((read) => read.then<void>((_) {}, onError: (_) {})),
       );
     }
   }
