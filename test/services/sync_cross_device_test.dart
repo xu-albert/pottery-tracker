@@ -953,6 +953,452 @@ void main() {
       );
     });
   });
+
+  group('empty glaze and tag link sets sync across devices', () {
+    Future<void> insertTag(AppDatabase db, String id, String name) => db
+        .into(db.tagOptions)
+        .insert(
+          TagOptionsCompanion.insert(
+            id: id,
+            name: name,
+            createdAt: DateTime(2025),
+          ),
+        );
+
+    /// Seeds a synced piece on both devices with glaze g1 ('Celadon') and
+    /// tag t1 ('Gift'), leaving Device A's watermarks advanced to the initial
+    /// state.
+    Future<void> seedSyncedPieceWithGlazeAndTag() async {
+      final t0 = DateTime.now().subtract(const Duration(hours: 1));
+      await insertPiece(dbB, 'p1', title: 'Bowl', at: t0);
+      await insertGlaze(dbB, 'g1', 'Celadon');
+      await insertGlaze(dbB, 'g2', 'Tenmoku');
+      await insertTag(dbB, 't1', 'Gift');
+      await insertTag(dbB, 't2', 'Sold');
+      await dbB.materialsDao.setGlazesForPiece('p1', ['g1']);
+      await dbB.materialsDao.setTagsForPiece('p1', ['t1']);
+      await b.pushPiece(_uid, 'p1');
+      await b.pushGlaze(_uid, 'g1');
+      await b.pushGlaze(_uid, 'g2');
+      await b.pushTag(_uid, 't1');
+      await b.pushTag(_uid, 't2');
+      await b.pushPieceGlazes(_uid, 'p1');
+      await b.pushPieceTags(_uid, 'p1');
+
+      await a.pullAll(_uid);
+      expect(
+        (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+        ['g1'],
+      );
+      expect((await dbA.materialsDao.getTagsForPiece('p1')).map((t) => t.id), [
+        't1',
+      ]);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, 'Celadon');
+      expect((await dbA.piecesDao.getPieceById('p1'))!.tags, 'Gift');
+    }
+
+    for (final full in [false, true]) {
+      final mode = full ? 'full pull' : 'incremental pull';
+
+      test('removing all glazes on another device clears local glazes and '
+          'denormalized column on $mode while keeping tags', () async {
+        await seedSyncedPieceWithGlazeAndTag();
+
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await dbB.materialsDao.setGlazesForPiece('p1', []);
+        await b.pushPieceGlazes(_uid, 'p1');
+
+        final remotePieceDoc = (await col('pieces').doc('p1').get()).data()!;
+        expect(
+          remotePieceDoc[SyncService.glazesUpdatedAtField],
+          isA<Timestamp>(),
+        );
+        expect(
+          (await col(
+            'pieceGlazes',
+          ).where('pieceId', isEqualTo: 'p1').get()).docs,
+          isEmpty,
+        );
+
+        if (full) {
+          await a.pullAll(_uid);
+        } else {
+          await a.pullChangedSince(_uid);
+        }
+
+        expect(await dbA.materialsDao.getGlazesForPiece('p1'), isEmpty);
+        final piece = (await dbA.piecesDao.getPieceById('p1'))!;
+        expect(piece.glazes, isNull);
+        expect(
+          await dbA.piecesDao.watchAllPieces(searchQuery: 'Celadon').first,
+          isEmpty,
+        );
+        // Tags remain untouched.
+        expect(
+          (await dbA.materialsDao.getTagsForPiece('p1')).map((t) => t.id),
+          ['t1'],
+        );
+        expect(piece.tags, 'Gift');
+      });
+
+      test('removing all tags on another device clears local tags and '
+          'denormalized column on $mode while keeping glazes', () async {
+        await seedSyncedPieceWithGlazeAndTag();
+
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await dbB.materialsDao.setTagsForPiece('p1', []);
+        await b.pushPieceTags(_uid, 'p1');
+
+        final remotePieceDoc = (await col('pieces').doc('p1').get()).data()!;
+        expect(
+          remotePieceDoc[SyncService.tagsUpdatedAtField],
+          isA<Timestamp>(),
+        );
+        expect(
+          (await col('pieceTags').where('pieceId', isEqualTo: 'p1').get()).docs,
+          isEmpty,
+        );
+
+        if (full) {
+          await a.pullAll(_uid);
+        } else {
+          await a.pullChangedSince(_uid);
+        }
+
+        expect(await dbA.materialsDao.getTagsForPiece('p1'), isEmpty);
+        final piece = (await dbA.piecesDao.getPieceById('p1'))!;
+        expect(piece.tags, isNull);
+        expect(
+          await dbA.piecesDao.watchAllPieces(searchQuery: 'Gift').first,
+          isEmpty,
+        );
+        // Glazes remain untouched.
+        expect(
+          (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+          ['g1'],
+        );
+        expect(piece.glazes, 'Celadon');
+      });
+
+      test('a legacy remote piece with no junction docs and no explicit marker '
+          'preserves existing local-only glazes and tags on $mode', () async {
+        final t0 = DateTime.now().subtract(const Duration(hours: 2));
+        await remotePiece('p1', 'Legacy Bowl', t0);
+        if (!full) {
+          // Establish an incremental watermark on A before local backfill.
+          await a.pullAll(_uid);
+        } else {
+          await insertPiece(dbA, 'p1', title: 'Legacy Bowl', at: t0);
+        }
+        await insertGlaze(dbA, 'g1', 'Celadon');
+        await insertTag(dbA, 't1', 'Gift');
+        await dbA.materialsDao.setGlazesForPiece('p1', [
+          'g1',
+        ], touchUpdatedAt: false);
+        await dbA.materialsDao.setTagsForPiece('p1', [
+          't1',
+        ], touchUpdatedAt: false);
+
+        if (!full) {
+          // A legacy client updates the piece title without ever stamping
+          // glazesUpdatedAt or tagsUpdatedAt.
+          await remotePiece(
+            'p1',
+            'Legacy Bowl Updated',
+            t0.add(const Duration(hours: 1)),
+          );
+          await a.pullChangedSince(_uid);
+        } else {
+          await a.pullAll(_uid);
+        }
+
+        expect(
+          (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+          ['g1'],
+        );
+        expect(
+          (await dbA.materialsDao.getTagsForPiece('p1')).map((t) => t.id),
+          ['t1'],
+        );
+        final piece = (await dbA.piecesDao.getPieceById('p1'))!;
+        expect(piece.glazes, 'Celadon');
+        expect(piece.tags, 'Gift');
+      });
+
+      test('an unpushed local glaze edit in the queue is not clobbered by a '
+          'remote glaze clear on $mode', () async {
+        await seedSyncedPieceWithGlazeAndTag();
+
+        // B clears all glazes on Firestore.
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await dbB.materialsDao.setGlazesForPiece('p1', []);
+        await b.pushPieceGlazes(_uid, 'p1');
+
+        // A edits glazes locally and has pushPieceGlazes still queued.
+        await dbA.materialsDao.setGlazesForPiece('p1', ['g2']);
+        await queueA.enqueue(
+          const SyncQueueEntry(
+            operation: SyncOperation.pushPieceGlazes,
+            entityId: 'p1',
+          ),
+        );
+
+        if (full) {
+          await a.pullAll(_uid);
+        } else {
+          await a.pullChangedSince(_uid);
+        }
+
+        expect(
+          (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+          ['g2'],
+        );
+        expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, 'Tenmoku');
+      });
+
+      test('an unpushed local tag edit in the queue is not clobbered by a '
+          'remote tag clear on $mode', () async {
+        await seedSyncedPieceWithGlazeAndTag();
+
+        // B clears all tags on Firestore.
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await dbB.materialsDao.setTagsForPiece('p1', []);
+        await b.pushPieceTags(_uid, 'p1');
+
+        // A edits tags locally and has pushPieceTags still queued.
+        await dbA.materialsDao.setTagsForPiece('p1', ['t2']);
+        await queueA.enqueue(
+          const SyncQueueEntry(
+            operation: SyncOperation.pushPieceTags,
+            entityId: 'p1',
+          ),
+        );
+
+        if (full) {
+          await a.pullAll(_uid);
+        } else {
+          await a.pullChangedSince(_uid);
+        }
+
+        expect(
+          (await dbA.materialsDao.getTagsForPiece('p1')).map((t) => t.id),
+          ['t2'],
+        );
+        expect((await dbA.piecesDao.getPieceById('p1'))!.tags, 'Sold');
+      });
+    }
+
+    test('explicitly clearing glazes on a legacy piece clears glazes while '
+        'preserving local-only tags (and vice versa)', () async {
+      final t0 = DateTime.now().subtract(const Duration(hours: 1));
+      await insertPiece(dbA, 'p1', title: 'Legacy', at: t0);
+      await insertGlaze(dbA, 'g1', 'Celadon');
+      await insertTag(dbA, 't1', 'Gift');
+      await dbA.materialsDao.setGlazesForPiece('p1', [
+        'g1',
+      ], touchUpdatedAt: false);
+      await dbA.materialsDao.setTagsForPiece('p1', [
+        't1',
+      ], touchUpdatedAt: false);
+
+      // Remote has explicit glazesUpdatedAt (empty pieceGlazes), but NO
+      // tagsUpdatedAt (legacy/unmigrated tags).
+      await col('pieces').doc('p1').set({
+        'title': 'Legacy',
+        'isArchived': false,
+        'createdAt': Timestamp.fromDate(t0),
+        'updatedAt': Timestamp.fromDate(t0),
+        SyncService.glazesUpdatedAtField: Timestamp.fromDate(t0),
+      });
+
+      await a.pullAll(_uid);
+
+      expect(await dbA.materialsDao.getGlazesForPiece('p1'), isEmpty);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, isNull);
+      expect((await dbA.materialsDao.getTagsForPiece('p1')).map((t) => t.id), [
+        't1',
+      ]);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.tags, 'Gift');
+
+      // Now remote explicitly clears tags too while keeping no glazes.
+      final t1 = t0.add(const Duration(minutes: 5));
+      await col('pieces').doc('p1').update({
+        SyncService.tagsUpdatedAtField: Timestamp.fromDate(t1),
+        'updatedAt': Timestamp.fromDate(t1),
+      });
+
+      await a.pullChangedSince(_uid);
+
+      expect(await dbA.materialsDao.getTagsForPiece('p1'), isEmpty);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.tags, isNull);
+    });
+
+    test('removing all glazes, re-adding a glaze, and clearing again converges '
+        'across incremental pulls', () async {
+      await seedSyncedPieceWithGlazeAndTag();
+
+      // Clear all glazes on B.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await dbB.materialsDao.setGlazesForPiece('p1', []);
+      await b.pushPieceGlazes(_uid, 'p1');
+      await a.pullChangedSince(_uid);
+      expect(await dbA.materialsDao.getGlazesForPiece('p1'), isEmpty);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, isNull);
+
+      // Re-add g2 on B.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await dbB.materialsDao.setGlazesForPiece('p1', ['g2']);
+      await b.pushPieceGlazes(_uid, 'p1');
+      await a.pullChangedSince(_uid);
+      expect(
+        (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+        ['g2'],
+      );
+      expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, 'Tenmoku');
+
+      // Clear again on B.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await dbB.materialsDao.setGlazesForPiece('p1', []);
+      await b.pushPieceGlazes(_uid, 'p1');
+      await a.pullChangedSince(_uid);
+      expect(await dbA.materialsDao.getGlazesForPiece('p1'), isEmpty);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, isNull);
+    });
+
+    test('clearing glazes on another device still applies when only a piece '
+        'title edit (not glazes) is queued locally', () async {
+      await seedSyncedPieceWithGlazeAndTag();
+
+      // B removes all glazes.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await dbB.materialsDao.setGlazesForPiece('p1', []);
+      await b.pushPieceGlazes(_uid, 'p1');
+
+      // A edits the title locally (only pushPiece queued, not glazes).
+      final localEditTime = DateTime.now();
+      await retitle(dbA, 'p1', 'Local Title', localEditTime);
+      await queueA.enqueue(
+        const SyncQueueEntry(
+          operation: SyncOperation.pushPiece,
+          entityId: 'p1',
+        ),
+      );
+      final localStamp = (await dbA.piecesDao.getPieceById('p1'))!.updatedAt;
+
+      await a.pullChangedSince(_uid);
+
+      expect(await dbA.materialsDao.getGlazesForPiece('p1'), isEmpty);
+      final piece = (await dbA.piecesDao.getPieceById('p1'))!;
+      expect(piece.glazes, isNull);
+      expect(piece.title, 'Local Title');
+      expect(piece.updatedAt, localStamp);
+    });
+
+    test('an explicit clear skipped because pushPieceGlazes was queued holds '
+        'the pieces watermark so the next incremental pull applies it once '
+        'unqueued', () async {
+      final tInitial = DateTime.now().subtract(const Duration(minutes: 20));
+      final tClear = DateTime.now().subtract(const Duration(minutes: 10));
+      await col('pieces').doc('p1').set({
+        'title': 'Bowl',
+        'isArchived': false,
+        'createdAt': Timestamp.fromDate(tInitial),
+        'updatedAt': Timestamp.fromDate(tInitial),
+        SyncService.glazesUpdatedAtField: Timestamp.fromDate(tInitial),
+      });
+      await col('glazes').doc('g1').set({
+        'name': 'Celadon',
+        'sortOrder': 0,
+        'createdAt': Timestamp.fromDate(tInitial),
+        'updatedAt': Timestamp.fromDate(tInitial),
+      });
+      await col('pieceGlazes').doc('pg1').set({
+        'pieceId': 'p1',
+        'glazeOptionId': 'g1',
+        'sortOrder': 0,
+      });
+      // A pulls p1 + g1; its pieces watermark is now tInitial.
+      await a.pullAll(_uid);
+      expect(
+        (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+        ['g1'],
+      );
+
+      // B removes all glazes at tClear (after tInitial), followed by a newer
+      // unrelated piece p2 at now that would otherwise carry the pieces
+      // watermark 10 minutes past tClear.
+      await col('pieceGlazes').doc('pg1').delete();
+      await col('pieces').doc('p1').update({
+        SyncService.glazesUpdatedAtField: Timestamp.fromDate(tClear),
+        'updatedAt': Timestamp.fromDate(tClear),
+      });
+      await remotePiece('p2', 'Newer Mug', DateTime.now());
+
+      const glazeEntry = SyncQueueEntry(
+        operation: SyncOperation.pushPieceGlazes,
+        entityId: 'p1',
+      );
+      await queueA.enqueue(glazeEntry);
+
+      // Only pushPieceGlazes is queued (not pushPiece), so pieces merges p1
+      // while _pullJunctions skips the explicit clear and holds the pieces
+      // watermark behind tClear.
+      await a.pullChangedSince(_uid);
+      expect(
+        (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+        ['g1'],
+      );
+
+      // Once the queue entry is gone without replacing the remote doc, the
+      // next incremental pull re-reads p1 and applies the explicit clear.
+      await queueA.remove(glazeEntry);
+      await a.pullChangedSince(_uid);
+
+      expect(await dbA.materialsDao.getGlazesForPiece('p1'), isEmpty);
+      expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, isNull);
+    });
+
+    test(
+      'a glaze edit made mid-pull is not clobbered by an explicit remote clear',
+      () async {
+        final hooked = _QueryHookFirestore();
+        final serviceA = SyncService(dbA, hooked, storage, queue: queueA);
+        final t0 = DateTime.now().subtract(const Duration(hours: 1));
+        await insertPiece(dbA, 'p1', title: 'Bowl', at: t0);
+        await insertGlaze(dbA, 'g1', 'Celadon');
+        await insertGlaze(dbA, 'g2', 'Tenmoku');
+        await dbA.materialsDao.setGlazesForPiece('p1', [
+          'g1',
+        ], touchUpdatedAt: false);
+
+        // Remote explicitly cleared p1's glazes.
+        final tClear = t0.add(const Duration(minutes: 10));
+        await hooked.doc('users/$_uid/pieces/p1').set({
+          'title': 'Bowl',
+          'isArchived': false,
+          'createdAt': Timestamp.fromDate(t0),
+          'updatedAt': Timestamp.fromDate(tClear),
+          SyncService.glazesUpdatedAtField: Timestamp.fromDate(tClear),
+        });
+
+        // After the pull reads `pieces` (and before it merges `pieceGlazes`),
+        // the user locally picks g2 on Device A (moving p1.updatedAt).
+        hooked.afterQuery = (collection) async {
+          if (collection == 'pieceGlazes') {
+            await dbA.materialsDao.setGlazesForPiece('p1', ['g2']);
+          }
+        };
+
+        await serviceA.pullAll(_uid);
+
+        expect(
+          (await dbA.materialsDao.getGlazesForPiece('p1')).map((g) => g.id),
+          ['g2'],
+        );
+        expect((await dbA.piecesDao.getPieceById('p1'))!.glazes, 'Tenmoku');
+      },
+    );
+  });
 }
 
 /// A fake Firestore that runs [afterQuery] once a read of a collection in a

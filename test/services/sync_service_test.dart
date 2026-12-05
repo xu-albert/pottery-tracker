@@ -401,6 +401,79 @@ void main() {
       expect(repeated.docs.map((doc) => doc.id).toSet(), firstIds);
       expect(repeated.docs.length, 2);
     });
+
+    test(
+      'stamps glazesUpdatedAt and updatedAt on an existing live piece doc, '
+      'including when clearing all glazes, without touching tagsUpdatedAt',
+      () async {
+        await insertPiece(id: 'p1');
+        await insertGlaze(id: 'g1', name: 'Celadon');
+        await db.materialsDao.setGlazesForPiece('p1', ['g1']);
+        await syncService.pushPiece(_uid, 'p1');
+        await syncService.pushPieceGlazes(_uid, 'p1');
+
+        final afterAdd =
+            (await col('pieces').doc('p1').get()).data()
+                as Map<String, dynamic>;
+        expect(afterAdd[SyncService.glazesUpdatedAtField], isA<Timestamp>());
+        expect(afterAdd[SyncService.tagsUpdatedAtField], isNull);
+        final firstStamp =
+            (afterAdd[SyncService.glazesUpdatedAtField] as Timestamp).toDate();
+
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await db.materialsDao.setGlazesForPiece('p1', []);
+        await syncService.pushPieceGlazes(_uid, 'p1');
+
+        final snap = await col(
+          'pieceGlazes',
+        ).where('pieceId', isEqualTo: 'p1').get();
+        expect(snap.docs, isEmpty);
+
+        final afterClear =
+            (await col('pieces').doc('p1').get()).data()
+                as Map<String, dynamic>;
+        expect(afterClear[SyncService.glazesUpdatedAtField], isA<Timestamp>());
+        expect(
+          (afterClear[SyncService.glazesUpdatedAtField] as Timestamp)
+              .toDate()
+              .isAfter(firstStamp),
+          isTrue,
+        );
+        expect(afterClear[SyncService.tagsUpdatedAtField], isNull);
+
+        // Subsequent pushPiece (whole-row or field-scoped) preserves the stamp.
+        await syncService.pushPiece(_uid, 'p1', fields: const ['title']);
+        await syncService.pushPiece(_uid, 'p1');
+        final afterPiecePush =
+            (await col('pieces').doc('p1').get()).data()
+                as Map<String, dynamic>;
+        expect(
+          afterPiecePush[SyncService.glazesUpdatedAtField],
+          afterClear[SyncService.glazesUpdatedAtField],
+        );
+      },
+    );
+
+    test(
+      'does not create a stub piece doc or touch a tombstoned piece doc',
+      () async {
+        await insertPiece(id: 'p-missing');
+        await syncService.pushPieceGlazes(_uid, 'p-missing');
+        expect((await col('pieces').doc('p-missing').get()).exists, isFalse);
+
+        final deletedAt = Timestamp.fromDate(DateTime(2025, 1, 1));
+        await col('pieces').doc('p-deleted').set({
+          'deletedAt': deletedAt,
+          'updatedAt': deletedAt,
+        });
+        await syncService.pushPieceGlazes(_uid, 'p-deleted');
+        final data =
+            (await col('pieces').doc('p-deleted').get()).data()
+                as Map<String, dynamic>;
+        expect(data[SyncService.glazesUpdatedAtField], isNull);
+        expect(data['updatedAt'], deletedAt);
+      },
+    );
   });
 
   group('pushPieceTags', () {
@@ -430,6 +503,78 @@ void main() {
       expect(repeated.docs.map((doc) => doc.id).toSet(), firstIds);
       expect(repeated.docs.length, 2);
     });
+
+    test(
+      'stamps tagsUpdatedAt and updatedAt on an existing live piece doc, '
+      'including when clearing all tags, without touching glazesUpdatedAt',
+      () async {
+        await insertPiece(id: 'p1');
+        await insertTag(id: 't1', name: 'Gift');
+        await db.materialsDao.setTagsForPiece('p1', ['t1']);
+        await syncService.pushPiece(_uid, 'p1');
+        await syncService.pushPieceTags(_uid, 'p1');
+
+        final afterAdd =
+            (await col('pieces').doc('p1').get()).data()
+                as Map<String, dynamic>;
+        expect(afterAdd[SyncService.tagsUpdatedAtField], isA<Timestamp>());
+        expect(afterAdd[SyncService.glazesUpdatedAtField], isNull);
+        final firstStamp =
+            (afterAdd[SyncService.tagsUpdatedAtField] as Timestamp).toDate();
+
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await db.materialsDao.setTagsForPiece('p1', []);
+        await syncService.pushPieceTags(_uid, 'p1');
+
+        final snap = await col(
+          'pieceTags',
+        ).where('pieceId', isEqualTo: 'p1').get();
+        expect(snap.docs, isEmpty);
+
+        final afterClear =
+            (await col('pieces').doc('p1').get()).data()
+                as Map<String, dynamic>;
+        expect(afterClear[SyncService.tagsUpdatedAtField], isA<Timestamp>());
+        expect(
+          (afterClear[SyncService.tagsUpdatedAtField] as Timestamp)
+              .toDate()
+              .isAfter(firstStamp),
+          isTrue,
+        );
+        expect(afterClear[SyncService.glazesUpdatedAtField], isNull);
+
+        await syncService.pushPiece(_uid, 'p1', fields: const ['title']);
+        await syncService.pushPiece(_uid, 'p1');
+        final afterPiecePush =
+            (await col('pieces').doc('p1').get()).data()
+                as Map<String, dynamic>;
+        expect(
+          afterPiecePush[SyncService.tagsUpdatedAtField],
+          afterClear[SyncService.tagsUpdatedAtField],
+        );
+      },
+    );
+
+    test(
+      'does not create a stub piece doc or touch a tombstoned piece doc',
+      () async {
+        await insertPiece(id: 'p-missing');
+        await syncService.pushPieceTags(_uid, 'p-missing');
+        expect((await col('pieces').doc('p-missing').get()).exists, isFalse);
+
+        final deletedAt = Timestamp.fromDate(DateTime(2025, 1, 1));
+        await col('pieces').doc('p-deleted').set({
+          'deletedAt': deletedAt,
+          'updatedAt': deletedAt,
+        });
+        await syncService.pushPieceTags(_uid, 'p-deleted');
+        final data =
+            (await col('pieces').doc('p-deleted').get()).data()
+                as Map<String, dynamic>;
+        expect(data[SyncService.tagsUpdatedAtField], isNull);
+        expect(data['updatedAt'], deletedAt);
+      },
+    );
   });
 
   group('fullUploadEntries', () {

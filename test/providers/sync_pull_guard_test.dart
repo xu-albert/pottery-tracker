@@ -665,6 +665,85 @@ void main() {
     expect((remote['dateTaken'] as Timestamp).toDate(), editedDate);
     expect((await db.photosDao.getPhotoById('ph1'))!.dateTaken, editedDate);
   });
+
+  test('a full sync clears local glazes and tags when another device '
+      'explicitly emptied them and does not push stale links back', () async {
+    SharedPreferences.setMockInitialValues({});
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final firestore = FakeFirebaseFirestore();
+    final queue = SyncQueue();
+    final service = _TrackedSyncService(
+      db,
+      firestore,
+      MockFirebaseStorage(),
+      queue: queue,
+    );
+    final created = DateTime.now().subtract(const Duration(days: 1));
+    await db.piecesDao.insertPiece(
+      PiecesCompanion(
+        id: const Value('p1'),
+        title: const Value('Bowl'),
+        createdAt: Value(created),
+        updatedAt: Value(created),
+      ),
+    );
+    await db
+        .into(db.glazeOptions)
+        .insert(
+          GlazeOptionsCompanion.insert(
+            id: 'g1',
+            name: 'Celadon',
+            createdAt: created,
+          ),
+        );
+    await db
+        .into(db.tagOptions)
+        .insert(
+          TagOptionsCompanion.insert(
+            id: 't1',
+            name: 'Gift',
+            createdAt: created,
+          ),
+        );
+    await db.materialsDao.setGlazesForPiece('p1', [
+      'g1',
+    ], touchUpdatedAt: false);
+    await db.materialsDao.setTagsForPiece('p1', ['t1'], touchUpdatedAt: false);
+
+    // Another device explicitly removed all glazes and tags from p1.
+    final clearedAt = DateTime.now();
+    await firestore.doc('users/user-1/pieces/p1').set({
+      'title': 'Bowl',
+      'isArchived': false,
+      'createdAt': Timestamp.fromDate(created),
+      'updatedAt': Timestamp.fromDate(clearedAt),
+      SyncService.glazesUpdatedAtField: Timestamp.fromDate(clearedAt),
+      SyncService.tagsUpdatedAtField: Timestamp.fromDate(clearedAt),
+    });
+
+    final container = _container(queue, service);
+    addTearDown(() => _disposeAndClose(container, service, db));
+    final synced = _syncedOnce(container);
+    container.read(authProvider.notifier).state = const AuthState(
+      status: AuthStatus.authenticated,
+      uid: 'user-1',
+    );
+    await synced.timeout(const Duration(seconds: 5));
+    await _settled(container, queue);
+
+    expect(await db.materialsDao.getGlazesForPiece('p1'), isEmpty);
+    expect(await db.materialsDao.getTagsForPiece('p1'), isEmpty);
+    final piece = (await db.piecesDao.getPieceById('p1'))!;
+    expect(piece.glazes, isNull);
+    expect(piece.tags, isNull);
+    for (final links in ['pieceGlazes', 'pieceTags']) {
+      expect(
+        (await firestore.collection('users/user-1/$links').get()).docs,
+        isEmpty,
+        reason: 'cleared links must not be pushed back to Firestore',
+      );
+    }
+  });
 }
 
 ProviderContainer _container(SyncQueue queue, SyncService service) =>
