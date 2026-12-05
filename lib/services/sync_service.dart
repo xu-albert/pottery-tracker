@@ -1013,7 +1013,9 @@ class SyncService {
   /// even before its queue entry is written. Photos and materials rely on
   /// the queued-entry check alone. A doc skipped by either check holds its
   /// collection's watermark behind it, so the next pull reads it again;
-  /// junctions are read in full every time.
+  /// junctions are read in full every time, and a skipped explicit junction
+  /// clear holds the `pieces` watermark behind it so its piece doc's clear
+  /// marker is read again next time.
   ///
   /// Remote piece stamps are server time, the time the cloud copy was last
   /// pushed. A device taking the cloud copy converges with it instead of
@@ -1253,8 +1255,8 @@ class SyncService {
     return a.isBefore(b) ? a : b;
   }
 
-  /// Junctions have no `updatedAt`, so every pull reads them in full; a set
-  /// skipped here is simply looked at again next time.
+  /// Junctions have no `updatedAt`, so every pull reads them in full; a
+  /// non-empty set skipped here is simply looked at again next time.
   ///
   /// Pieces in [explicitlyUpdatedPieces] carry an explicit link-sync timestamp
   /// (`glazesUpdatedAt` / `tagsUpdatedAt`) on their remote piece doc: when
