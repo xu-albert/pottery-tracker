@@ -2022,8 +2022,9 @@ final skipSignInAllowedProvider = Provider<bool>((ref) {
   return !ref.watch(deviceStampedProvider);
 });
 
-/// The one place a material is created and queued for backup. See
-/// [MaterialWriter] for why the two steps cannot be separated.
+/// Single write-and-enqueue boundary for material library mutations. See
+/// [MaterialWriter] for why the local write and sync enqueue cannot be
+/// separated.
 final materialWriterProvider = Provider<MaterialWriter>((ref) {
   return MaterialWriter(
     ref.watch(databaseProvider).materialsDao,

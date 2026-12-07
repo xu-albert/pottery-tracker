@@ -2,17 +2,17 @@ import '../database/daos/materials_dao.dart';
 import '../database/database.dart';
 import 'sync_trigger.dart';
 
-/// Finds or creates a material, and enqueues a sync for exactly the ones it
-/// created; renames a clay, and enqueues everything the rename rewrote.
+/// Single write-and-enqueue boundary for material library mutations (clays,
+/// glazes, and tags).
 ///
 /// `MaterialsDao.findOrCreate*` returns an existing row untouched, so a caller
 /// that enqueues unconditionally reports a write that never happened and
 /// queues a no-op push — picking a clay from the dropdown is enough to
 /// trigger it.
 ///
-/// Every caller goes through here so the rule lives at one boundary rather
-/// than being restated at each call site, where a new one would silently miss
-/// it.
+/// Every screen goes through here so the sync-enqueue rules for create,
+/// rename, color update, and delete live at one tested boundary rather than
+/// being restated at each call site.
 class MaterialWriter {
   final MaterialsDao _dao;
   final SyncTrigger _trigger;
@@ -54,5 +54,48 @@ class MaterialWriter {
         changedFields: const ['clayType'],
       );
     }
+  }
+
+  /// Deletes a clay option from the library. Existing pieces keep their
+  /// `clayType` text, so only the clay tombstone is queued.
+  Future<void> deleteClay(String id) async {
+    await _dao.deleteClay(id);
+    await _trigger.afterMaterialDeletion('clays', id);
+  }
+
+  /// Renames a glaze and queues the glaze doc. Affected pieces' `pieces.glazes`
+  /// column is a local denormalized cache (not pushed on Firestore `pieces`
+  /// docs) rebuilt on pull from `glazeOptions` + `pieceGlazes`, so pieces are
+  /// deliberately not queued (avoiding stale overwrites of other piece fields).
+  Future<void> renameGlaze(String id, String newName) async {
+    await _dao.updateGlazeName(id, newName);
+    await _trigger.afterGlazeWrite(id);
+  }
+
+  /// Deletes a glaze and its local links, and queues the glaze deletion (whose
+  /// push tombstones the glaze and deletes its remote `pieceGlazes` links).
+  Future<void> deleteGlaze(String id) async {
+    await _dao.deleteGlaze(id);
+    await _trigger.afterMaterialDeletion('glazes', id);
+  }
+
+  /// Renames a tag and queues the tag doc. As with [renameGlaze], affected
+  /// pieces' `pieces.tags` column is local-only and rebuilt on pull.
+  Future<void> renameTag(String id, String newName) async {
+    await _dao.updateTagName(id, newName);
+    await _trigger.afterTagWrite(id);
+  }
+
+  /// Updates a tag's color and queues the tag doc once persisted.
+  Future<void> updateTagColor(String id, String colorHex) async {
+    await _dao.updateTagColor(id, colorHex);
+    await _trigger.afterTagWrite(id);
+  }
+
+  /// Deletes a tag and its local links, and queues the tag deletion (whose
+  /// push tombstones the tag and deletes its remote `pieceTags` links).
+  Future<void> deleteTag(String id) async {
+    await _dao.deleteTag(id);
+    await _trigger.afterMaterialDeletion('tags', id);
   }
 }

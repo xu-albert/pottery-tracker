@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
@@ -11,13 +12,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
+import 'package:pottery_tracker/services/image_service.dart';
+import 'package:pottery_tracker/services/piece_writer.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
+import 'package:pottery_tracker/services/sync_trigger.dart';
 import 'package:pottery_tracker/services/telemetry_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Service extends SyncService {
-  _Service(super.db, super.firestore, super.storage);
+  _Service(super.db, super.firestore, super.storage, {super.queue});
   bool failUpload = true;
   Completer<void>? _pulled;
 
@@ -217,14 +221,27 @@ void main() {
       await container.read(syncStateProvider.notifier).syncNow();
       expect(container.read(syncStateProvider).pendingCount, 0);
       expect((await db.photosDao.getPhotoById('photo'))!.cloudUrl, isNotNull);
-      // Publishing the URL is part of upload completion too.
+      // Publishing the URL is part of upload completion too: a non-not-found
+      // Firestore failure keeps the photo pending in local state.
       await db.photosDao.updatePhoto(
         const PhotosCompanion(id: Value('photo'), cloudUrl: Value(null)),
       );
-      await firestore.doc('users/user-1/photos/photo').delete();
+      final failingFirestore = _FailingPhotoUpdateFirestore(
+        FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+      );
+      await failingFirestore.doc('users/user-1/photos/photo').set({
+        'pieceId': 'piece',
+      });
+      final failingService = SyncService(
+        db,
+        failingFirestore,
+        MockFirebaseStorage(),
+      );
       await expectLater(
-        service.uploadPhotoFile('user-1', 'photo'),
-        throwsException,
+        failingService.uploadPhotoFile('user-1', 'photo'),
+        throwsA(
+          isA<FirebaseException>().having((e) => e.code, 'code', 'unavailable'),
+        ),
       );
       expect(await service.pendingPhotoUploadIds(), {'photo'});
       await service.pushPhoto('user-1', 'photo');
@@ -513,4 +530,406 @@ void main() {
       expect(reported.single.$1.toString(), isNot(contains('user-1')));
     },
   );
+
+  test('photo upload retry converges in one upload when Firestore photo doc is '
+      'missing instead of re-uploading JPEG on every sync', () async {
+    SharedPreferences.setMockInitialValues({
+      '${SyncService.lastPulledAtPrefix}user-1': DateTime(
+        2020,
+      ).millisecondsSinceEpoch,
+    });
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final dir = Directory.systemTemp.createTempSync('photo_missing_doc_');
+    final file = File('${dir.path}/photo.jpg')..writeAsBytesSync([1, 2, 3]);
+    final taken = DateTime(2026, 2, 14, 16, 45);
+    final created = DateTime(2026, 2, 14, 17, 0);
+    await db.piecesDao.insertPiece(
+      PiecesCompanion.insert(
+        id: 'piece',
+        createdAt: created,
+        updatedAt: created,
+      ),
+    );
+    await db.photosDao.insertPhoto(
+      PhotosCompanion.insert(
+        id: 'photo',
+        pieceId: 'piece',
+        localPath: file.path,
+        dateTaken: taken,
+        createdAt: created,
+        sortOrder: const Value(2),
+      ),
+    );
+    final firestore = FakeFirebaseFirestore();
+    final storage = _CountingStorage();
+    final queue = SyncQueue();
+    final service = _Service(db, firestore, storage)..failUpload = false;
+    // Firestore has NO users/user-1/photos/photo doc and queue is empty:
+    // syncNow discovers the unuploaded photo solely via pendingPhotoUploadIds.
+    final container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(
+          (_) => AuthNotifier.withState(
+            const AuthState(status: AuthStatus.unauthenticated),
+          ),
+        ),
+        syncServiceProvider.overrideWithValue(service),
+        syncQueueProvider.overrideWithValue(queue),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+      dir.deleteSync(recursive: true);
+    });
+
+    container.read(syncStateProvider.notifier);
+    final pulled = service.expectPull();
+    container.read(authProvider.notifier).state = const AuthState(
+      status: AuthStatus.authenticated,
+      uid: 'user-1',
+    );
+    await pulled.timeout(const Duration(seconds: 5));
+    await _waitUntil(
+      () async =>
+          container.read(syncStateProvider).status == SyncStatus.idle &&
+          container.read(syncStateProvider).lastSyncedAt != null,
+    );
+
+    // A second sync must not re-upload the already-converged photo.
+    await container.read(syncStateProvider.notifier).syncNow();
+
+    expect(storage.uploads, 1);
+    expect(storage.urlLookups, 1);
+    expect(container.read(syncStateProvider).pendingCount, 0);
+    final local = (await db.photosDao.getPhotoById('photo'))!;
+    expect(local.cloudUrl, isNotNull);
+    final remote = await firestore.doc('users/user-1/photos/photo').get();
+    expect(remote.exists, isTrue);
+    expect(remote.data()!['pieceId'], 'piece');
+    expect(remote.data()!['cloudUrl'], local.cloudUrl);
+    expect((remote.data()!['dateTaken'] as Timestamp).toDate(), taken);
+    expect((remote.data()!['createdAt'] as Timestamp).toDate(), created);
+    expect(remote.data()!['sortOrder'], 2);
+    expect(remote.data()!['updatedAt'], isA<Timestamp>());
+  });
+
+  test(
+    'first sign-in uploads each locally created photo exactly once alongside '
+    'queued deletions',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final dir = Directory.systemTemp.createTempSync('first_signin_once_');
+      final f1 = File('${dir.path}/ph1.jpg')..writeAsBytesSync([1, 2, 3]);
+      final f2 = File('${dir.path}/ph2.jpg')..writeAsBytesSync([4, 5, 6]);
+      final fGone = File('${dir.path}/phGone.jpg')..writeAsBytesSync([7, 8]);
+      final firestore = FakeFirebaseFirestore();
+      final storage = _CountingStorage();
+      final queue = SyncQueue();
+      final trigger = SyncTrigger(queue);
+      final writer = PieceWriter(
+        piecesDao: db.piecesDao,
+        photosDao: db.photosDao,
+        imageService: ImageService(),
+        syncTrigger: trigger,
+      );
+
+      // Signed out: user creates 3 pieces with photos and deletes 1 of them,
+      // leaving pushPiece/pushPhoto/pushPhotoFile and deletePiece/deletePhoto
+      // entries in the durable queue before first sign-in.
+      const p1 = 'p1';
+      const p2 = 'p2';
+      const pGone = 'p-gone';
+      await writer.createPiece(
+        pieceId: p1,
+        photos: [
+          ImageResult(
+            photoId: 'ph1',
+            localPath: f1.path,
+            thumbnailPath: f1.path,
+            dateTaken: DateTime(2026, 1, 1),
+          ),
+        ],
+      );
+      await writer.createPiece(
+        pieceId: p2,
+        photos: [
+          ImageResult(
+            photoId: 'ph2',
+            localPath: f2.path,
+            thumbnailPath: f2.path,
+            dateTaken: DateTime(2026, 1, 2),
+          ),
+        ],
+      );
+      await writer.createPiece(
+        pieceId: pGone,
+        photos: [
+          ImageResult(
+            photoId: 'ph-gone',
+            localPath: fGone.path,
+            thumbnailPath: fGone.path,
+            dateTaken: DateTime(2026, 1, 3),
+          ),
+        ],
+      );
+      await writer.deletePiece(pGone);
+
+      final service = _Service(db, firestore, storage)..failUpload = false;
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(
+            (_) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.unauthenticated),
+            ),
+          ),
+          syncServiceProvider.overrideWithValue(service),
+          syncQueueProvider.overrideWithValue(queue),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await db.close();
+        dir.deleteSync(recursive: true);
+      });
+
+      container.read(syncStateProvider.notifier);
+      final pulled = service.expectPull();
+      container.read(authProvider.notifier).state = const AuthState(
+        status: AuthStatus.authenticated,
+        uid: 'user-1',
+      );
+      await pulled.timeout(const Duration(seconds: 5));
+      await _waitUntil(
+        () async =>
+            container.read(syncStateProvider).status == SyncStatus.idle &&
+            container.read(syncStateProvider).lastSyncedAt != null &&
+            container.read(syncStateProvider).pendingCount == 0,
+      );
+
+      expect(
+        storage.uploads,
+        2,
+        reason: 'each surviving photo must be uploaded once, never doubled',
+      );
+      expect(storage.urlLookups, 2);
+      expect(await queue.pendingCount, 0);
+      expect(
+        (await firestore.doc('users/user-1/pieces/$p1').get()).exists,
+        isTrue,
+      );
+      expect(
+        (await firestore.doc('users/user-1/pieces/$p2').get()).exists,
+        isTrue,
+      );
+      final goneDoc = await firestore.doc('users/user-1/pieces/$pGone').get();
+      expect(goneDoc.data()?['deletedAt'], isNotNull);
+    },
+  );
+
+  test('photo upload recovery still executes when an unrelated metadata queue '
+      'entry fails all retries', () async {
+    SharedPreferences.setMockInitialValues({
+      '${SyncService.lastPulledAtPrefix}user-1': DateTime(
+        2020,
+      ).millisecondsSinceEpoch,
+    });
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final dir = Directory.systemTemp.createTempSync('retry_order_');
+    final file = File('${dir.path}/ph1.jpg')..writeAsBytesSync([1, 2, 3]);
+    final now = DateTime(2026);
+    await db.piecesDao.insertPiece(
+      PiecesCompanion.insert(id: 'p-broken', createdAt: now, updatedAt: now),
+    );
+    await db.piecesDao.insertPiece(
+      PiecesCompanion.insert(id: 'p-ok', createdAt: now, updatedAt: now),
+    );
+    await db.photosDao.insertPhoto(
+      PhotosCompanion.insert(
+        id: 'ph1',
+        pieceId: 'p-ok',
+        localPath: file.path,
+        dateTaken: now,
+        createdAt: now,
+      ),
+    );
+    final firestore = FakeFirebaseFirestore();
+    final storage = _CountingStorage();
+    final queue = SyncQueue();
+    // Queue an unrelated metadata entry whose push will fail all 3 retries.
+    // ph1 has no queue entry; syncNow recovers it via pendingPhotoUploadIds.
+    await queue.enqueue(
+      const SyncQueueEntry(
+        operation: SyncOperation.pushPiece,
+        entityId: 'p-broken',
+      ),
+    );
+    final service = _FailingPieceSyncService(
+      db,
+      firestore,
+      storage,
+      queue: queue,
+      failingPieceId: 'p-broken',
+    );
+    await service.pushPhoto('user-1', 'ph1');
+
+    final container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(
+          (_) => AuthNotifier.withState(
+            const AuthState(status: AuthStatus.unauthenticated),
+          ),
+        ),
+        syncServiceProvider.overrideWithValue(service),
+        syncQueueProvider.overrideWithValue(queue),
+        syncStateProvider.overrideWith(
+          (ref) =>
+              SyncNotifier(ref, queue, service, clock: const _ImmediateClock()),
+        ),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+      dir.deleteSync(recursive: true);
+    });
+
+    container.read(syncStateProvider.notifier);
+    final pulled = service.expectPull();
+    container.read(authProvider.notifier).state = const AuthState(
+      status: AuthStatus.authenticated,
+      uid: 'user-1',
+    );
+    await pulled.timeout(const Duration(seconds: 5));
+    await _waitUntil(
+      () async => container.read(syncStateProvider).status == SyncStatus.error,
+    );
+
+    // Independent Cloud Storage photo upload recovery succeeded.
+    expect(storage.uploads, 1);
+    expect(await service.pendingPhotoUploadIds(), isEmpty);
+    final local = (await db.photosDao.getPhotoById('ph1'))!;
+    expect(local.cloudUrl, isNotNull);
+    final remote = await firestore.doc('users/user-1/photos/ph1').get();
+    expect(remote.data()!['cloudUrl'], local.cloudUrl);
+
+    // Failing metadata entry stayed queued and did not advance lastSyncedAt.
+    expect(service.failedPieceAttempts, 3);
+    expect(await queue.getAll(), [
+      const SyncQueueEntry(
+        operation: SyncOperation.pushPiece,
+        entityId: 'p-broken',
+      ),
+    ]);
+    expect(container.read(syncStateProvider).pendingCount, 1);
+    expect(container.read(syncStateProvider).lastSyncedAt, isNull);
+  });
+}
+
+class _ImmediateClock extends SyncClock {
+  const _ImmediateClock();
+
+  @override
+  Future<void> sleep(Duration duration) async {}
+}
+
+class _FailingPieceSyncService extends _Service {
+  _FailingPieceSyncService(
+    super.db,
+    super.firestore,
+    super.storage, {
+    required this.failingPieceId,
+    super.queue,
+  }) {
+    failUpload = false;
+  }
+
+  final String failingPieceId;
+  int failedPieceAttempts = 0;
+
+  @override
+  Future<void> pushPiece(
+    String uid,
+    String pieceId, {
+    List<String>? fields,
+  }) async {
+    if (pieceId == failingPieceId) {
+      failedPieceAttempts++;
+      throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'permission-denied',
+      );
+    }
+    await super.pushPiece(uid, pieceId, fields: fields);
+  }
+}
+
+class _FailingPhotoUpdateFirestore extends FakeFirebaseFirestore {
+  _FailingPhotoUpdateFirestore(this.error);
+
+  final Object error;
+
+  @override
+  DocumentReference<Map<String, dynamic>> doc(String path) {
+    final inner = super.doc(path);
+    return path.split('/').length == 2
+        ? _FailingPhotoUserDoc(inner, error)
+        : inner;
+  }
+}
+
+// ignore: subtype_of_sealed_class
+class _FailingPhotoUserDoc implements DocumentReference<Map<String, dynamic>> {
+  _FailingPhotoUserDoc(this._inner, this._error);
+
+  final DocumentReference<Map<String, dynamic>> _inner;
+  final Object _error;
+
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String path) {
+    final col = _inner.collection(path);
+    return path == 'photos' ? _FailingPhotoCollection(col, _error) : col;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// ignore: subtype_of_sealed_class
+class _FailingPhotoCollection
+    implements CollectionReference<Map<String, dynamic>> {
+  _FailingPhotoCollection(this._inner, this._error);
+
+  final CollectionReference<Map<String, dynamic>> _inner;
+  final Object _error;
+
+  @override
+  DocumentReference<Map<String, dynamic>> doc([String? path]) =>
+      _FailingPhotoDoc(_inner.doc(path), _error);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// ignore: subtype_of_sealed_class
+class _FailingPhotoDoc implements DocumentReference<Map<String, dynamic>> {
+  _FailingPhotoDoc(this._inner, this._error);
+
+  final DocumentReference<Map<String, dynamic>> _inner;
+  final Object _error;
+
+  @override
+  Future<void> update(Map<Object, Object?> data) => Future<void>.error(_error);
+
+  @override
+  Future<void> set(Map<String, dynamic> data, [SetOptions? options]) =>
+      _inner.set(data, options);
+
+  @override
+  Future<DocumentSnapshot<Map<String, dynamic>>> get([GetOptions? options]) =>
+      _inner.get(options);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

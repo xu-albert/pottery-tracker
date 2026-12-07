@@ -610,25 +610,59 @@ class SyncService {
     await doc.set(data, SetOptions(merge: true));
   }
 
+  Map<String, Object> _photoDocData(Photo photo, {String? cloudUrl}) => {
+    'pieceId': photo.pieceId,
+    // Only [uploadPhotoFile] publishes a URL, and once published it is final.
+    // A device that has not learned it yet must not write its null over it.
+    'cloudUrl': ?cloudUrl,
+    'dateTaken': Timestamp.fromDate(photo.dateTaken),
+    'createdAt': Timestamp.fromDate(photo.createdAt),
+    'sortOrder': photo.sortOrder,
+    'updatedAt': FieldValue.serverTimestamp(),
+  };
+
   Future<void> pushPhoto(String uid, String photoId) async {
     final photo = await _db.photosDao.getPhotoById(photoId);
     if (photo == null) return;
-    await _col(uid, 'photos').doc(photoId).set({
-      'pieceId': photo.pieceId,
-      // Only [uploadPhotoFile] publishes a URL, and once published it is final.
-      // A device that has not learned it yet must not write its null over it.
-      if (photo.cloudUrl != null) 'cloudUrl': photo.cloudUrl,
-      'dateTaken': Timestamp.fromDate(photo.dateTaken),
-      'createdAt': Timestamp.fromDate(photo.createdAt),
-      'sortOrder': photo.sortOrder,
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    await _col(uid, 'photos')
+        .doc(photoId)
+        .set(
+          _photoDocData(photo, cloudUrl: photo.cloudUrl),
+          SetOptions(merge: true),
+        );
+  }
+
+  Future<void> _cleanupOrphanUploadedPhoto(Reference ref) async {
+    try {
+      await ref.delete();
+    } on FirebaseException catch (e, st) {
+      if (e.code != 'object-not-found') {
+        debugPrint(
+          'SyncService: orphan cloud photo deletion failed: ${e.code}',
+        );
+        unawaited(
+          _telemetry.recordNonFatal(e, st, context: 'sync.orphan_photo_delete'),
+        );
+      }
+    } catch (e, st) {
+      debugPrint(
+        'SyncService: orphan cloud photo deletion failed: ${e.runtimeType}',
+      );
+      unawaited(
+        _telemetry.recordNonFatal(e, st, context: 'sync.orphan_photo_delete'),
+      );
+    }
   }
 
   /// Uploads the photo's file unless its row already records where it is. A
   /// photo's file never changes once taken, so that URL is final. A photo
   /// deleted while its file was uploading gets that file deleted again, since
   /// its piece's deletion may already have looked for it, and no URL.
+  ///
+  /// Publishes `cloudUrl` with `update()` first so an existing remote doc keeps
+  /// any newer remote `dateTaken` or `sortOrder`. If the remote photo doc does
+  /// not exist yet (`not-found`), creates it with full local metadata so the
+  /// upload converges instead of re-uploading the JPEG on every subsequent sync.
   Future<void> uploadPhotoFile(String uid, String photoId) async {
     final photo = await _db.photosDao.getPhotoById(photoId);
     if (photo == null || photo.cloudUrl != null) return;
@@ -639,29 +673,7 @@ class SyncService {
     final ref = _storage.ref(photoStoragePath(uid, photo.pieceId, photoId));
     await ref.putFile(file, SettableMetadata(contentType: 'image/jpeg'));
     if (await _db.photosDao.getPhotoById(photoId) == null) {
-      try {
-        await ref.delete();
-      } on FirebaseException catch (e, st) {
-        if (e.code != 'object-not-found') {
-          debugPrint(
-            'SyncService: orphan cloud photo deletion failed: ${e.code}',
-          );
-          unawaited(
-            _telemetry.recordNonFatal(
-              e,
-              st,
-              context: 'sync.orphan_photo_delete',
-            ),
-          );
-        }
-      } catch (e, st) {
-        debugPrint(
-          'SyncService: orphan cloud photo deletion failed: ${e.runtimeType}',
-        );
-        unawaited(
-          _telemetry.recordNonFatal(e, st, context: 'sync.orphan_photo_delete'),
-        );
-      }
+      await _cleanupOrphanUploadedPhoto(ref);
       return;
     }
     final url = await ref.getDownloadURL();
@@ -670,10 +682,28 @@ class SyncService {
     // Keep the local row pending if publishing the URL fails.
     // updatedAt moves with it, so devices that already pulled this photo
     // without a URL select it again on their next incremental pull.
-    await _col(uid, 'photos').doc(photoId).update({
-      'cloudUrl': url,
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
+    final doc = _col(uid, 'photos').doc(photoId);
+    try {
+      await doc.update({
+        'cloudUrl': url,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (e) {
+      if (e.code != 'not-found') rethrow;
+      final current = await _db.photosDao.getPhotoById(photoId);
+      if (current == null) {
+        await _cleanupOrphanUploadedPhoto(ref);
+        return;
+      }
+      await doc.set(
+        _photoDocData(current, cloudUrl: url),
+        SetOptions(merge: true),
+      );
+    }
+    if (await _db.photosDao.getPhotoById(photoId) == null) {
+      await _cleanupOrphanUploadedPhoto(ref);
+      return;
+    }
     await _db.photosDao.updatePhoto(
       PhotosCompanion(id: Value(photoId), cloudUrl: Value(url)),
     );
@@ -808,11 +838,33 @@ class SyncService {
   String _junctionDocumentId(String pieceId, String optionId) =>
       sha256.convert(utf8.encode('$pieceId\u0000$optionId')).toString();
 
+  /// Tombstones a document in [collection], and when deleting a glaze or tag,
+  /// removes its orphaned remote junction docs (`pieceGlazes` / `pieceTags`) so
+  /// subsequent junction pulls never resurrect deleted links into SQLite.
   Future<void> pushDeletion(String uid, String collection, String docId) async {
     await _col(uid, collection).doc(docId).set({
       'deletedAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
+    if (collection == 'glazes' || collection == 'tags') {
+      final junctionCol = collection == 'glazes' ? 'pieceGlazes' : 'pieceTags';
+      final optionField = collection == 'glazes'
+          ? 'glazeOptionId'
+          : 'tagOptionId';
+      final junctionDocs = await _col(uid, junctionCol)
+          .where(optionField, isEqualTo: docId)
+          .get(const GetOptions(source: Source.server));
+      for (var i = 0; i < junctionDocs.docs.length; i += 500) {
+        final batch = _firestore.batch();
+        final end = i + 500 < junctionDocs.docs.length
+            ? i + 500
+            : junctionDocs.docs.length;
+        for (final doc in junctionDocs.docs.sublist(i, end)) {
+          batch.delete(doc.reference);
+        }
+        await batch.commit();
+      }
+    }
   }
 
   /// Deletes a photo's cloud copy: its metadata, as a tombstone, and its
@@ -1591,6 +1643,10 @@ class SyncService {
             ),
             mode: InsertMode.insertOrReplace,
           );
+      await _db.materialsDao.rebuildDenormalizedGlazesForGlaze(
+        doc.id,
+        touchUpdatedAt: false,
+      );
     } catch (e, st) {
       debugPrint('SyncService: glaze insert failed: $e');
       unawaited(
@@ -1620,6 +1676,10 @@ class SyncService {
             ),
             mode: InsertMode.insertOrReplace,
           );
+      await _db.materialsDao.rebuildDenormalizedTagsForTag(
+        doc.id,
+        touchUpdatedAt: false,
+      );
     } catch (e, st) {
       debugPrint('SyncService: tag insert failed: $e');
       unawaited(
