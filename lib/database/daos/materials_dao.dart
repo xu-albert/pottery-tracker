@@ -210,47 +210,63 @@ class MaterialsDao extends DatabaseAccessor<AppDatabase>
     return (created, true);
   }
 
-  Future<void> updateGlazeName(String id, String newName) async {
+  Future<void> updateGlazeName(String id, String newName) {
     final trimmed = newName.trim();
+    return transaction(() async {
+      // Update the glaze option
+      await (update(glazeOptions)..where((g) => g.id.equals(id))).write(
+        GlazeOptionsCompanion(name: Value(trimmed)),
+      );
 
-    // Update the glaze option
-    await (update(glazeOptions)..where((g) => g.id.equals(id))).write(
-      GlazeOptionsCompanion(name: Value(trimmed)),
-    );
-
-    // Rebuild denormalized glazes column for all affected pieces
-    final junctionRows = await (select(
-      pieceGlazes,
-    )..where((pg) => pg.glazeOptionId.equals(id))).get();
-    final affectedPieceIds = junctionRows.map((r) => r.pieceId).toSet();
-    for (final pieceId in affectedPieceIds) {
-      await _rebuildDenormalizedGlazesForPiece(pieceId);
-    }
+      // Rebuild denormalized glazes column for all affected pieces
+      await rebuildDenormalizedGlazesForGlaze(id, touchUpdatedAt: true);
+    });
   }
 
-  /// Deletes the glaze and its links. [touchUpdatedAt] is false only for a
-  /// sync pull applying another device's deletion, as for
-  /// [setGlazesForPiece].
-  Future<void> deleteGlaze(String id, {bool touchUpdatedAt = true}) async {
-    // Find affected pieces before deleting
+  /// Rebuilds the denormalized `pieces.glazes` text for every piece linked to
+  /// [glazeId]. [touchUpdatedAt] is false when called from a sync pull so the
+  /// pull's `pieceStamps` guard stays aligned with the piece's last local edit.
+  Future<void> rebuildDenormalizedGlazesForGlaze(
+    String glazeId, {
+    bool touchUpdatedAt = false,
+  }) async {
     final junctionRows = await (select(
       pieceGlazes,
-    )..where((pg) => pg.glazeOptionId.equals(id))).get();
+    )..where((pg) => pg.glazeOptionId.equals(glazeId))).get();
     final affectedPieceIds = junctionRows.map((r) => r.pieceId).toSet();
-
-    // Delete junction rows and the glaze option
-    await (delete(
-      pieceGlazes,
-    )..where((pg) => pg.glazeOptionId.equals(id))).go();
-    await (delete(glazeOptions)..where((g) => g.id.equals(id))).go();
-
-    // Rebuild denormalized column for affected pieces
     for (final pieceId in affectedPieceIds) {
       await _rebuildDenormalizedGlazesForPiece(
         pieceId,
         touchUpdatedAt: touchUpdatedAt,
       );
     }
+  }
+
+  /// Deletes the glaze and its links. [touchUpdatedAt] is false only for a
+  /// sync pull applying another device's deletion, as for
+  /// [setGlazesForPiece].
+  Future<void> deleteGlaze(String id, {bool touchUpdatedAt = true}) {
+    return transaction(() async {
+      // Find affected pieces before deleting
+      final junctionRows = await (select(
+        pieceGlazes,
+      )..where((pg) => pg.glazeOptionId.equals(id))).get();
+      final affectedPieceIds = junctionRows.map((r) => r.pieceId).toSet();
+
+      // Delete junction rows and the glaze option
+      await (delete(
+        pieceGlazes,
+      )..where((pg) => pg.glazeOptionId.equals(id))).go();
+      await (delete(glazeOptions)..where((g) => g.id.equals(id))).go();
+
+      // Rebuild denormalized column for affected pieces
+      for (final pieceId in affectedPieceIds) {
+        await _rebuildDenormalizedGlazesForPiece(
+          pieceId,
+          touchUpdatedAt: touchUpdatedAt,
+        );
+      }
+    });
   }
 
   Future<void> updateGlazeSortOrders(
@@ -404,20 +420,33 @@ class MaterialsDao extends DatabaseAccessor<AppDatabase>
     return (created, true);
   }
 
-  Future<void> updateTagName(String id, String newName) async {
+  Future<void> updateTagName(String id, String newName) {
     final trimmed = newName.trim();
+    return transaction(() async {
+      await (update(tagOptions)..where((t) => t.id.equals(id))).write(
+        TagOptionsCompanion(name: Value(trimmed)),
+      );
 
-    await (update(tagOptions)..where((t) => t.id.equals(id))).write(
-      TagOptionsCompanion(name: Value(trimmed)),
-    );
+      // Rebuild denormalized tags column for all affected pieces
+      await rebuildDenormalizedTagsForTag(id, touchUpdatedAt: true);
+    });
+  }
 
-    // Rebuild denormalized tags column for all affected pieces
+  /// Rebuilds the denormalized `pieces.tags` text for every piece linked to
+  /// [tagId]. [touchUpdatedAt] as for [rebuildDenormalizedGlazesForGlaze].
+  Future<void> rebuildDenormalizedTagsForTag(
+    String tagId, {
+    bool touchUpdatedAt = false,
+  }) async {
     final junctionRows = await (select(
       pieceTags,
-    )..where((pt) => pt.tagOptionId.equals(id))).get();
+    )..where((pt) => pt.tagOptionId.equals(tagId))).get();
     final affectedPieceIds = junctionRows.map((r) => r.pieceId).toSet();
     for (final pieceId in affectedPieceIds) {
-      await _rebuildDenormalizedTagsForPiece(pieceId);
+      await _rebuildDenormalizedTagsForPiece(
+        pieceId,
+        touchUpdatedAt: touchUpdatedAt,
+      );
     }
   }
 
@@ -428,21 +457,23 @@ class MaterialsDao extends DatabaseAccessor<AppDatabase>
   }
 
   /// Deletes the tag and its links. [touchUpdatedAt] as for [deleteGlaze].
-  Future<void> deleteTag(String id, {bool touchUpdatedAt = true}) async {
-    final junctionRows = await (select(
-      pieceTags,
-    )..where((pt) => pt.tagOptionId.equals(id))).get();
-    final affectedPieceIds = junctionRows.map((r) => r.pieceId).toSet();
+  Future<void> deleteTag(String id, {bool touchUpdatedAt = true}) {
+    return transaction(() async {
+      final junctionRows = await (select(
+        pieceTags,
+      )..where((pt) => pt.tagOptionId.equals(id))).get();
+      final affectedPieceIds = junctionRows.map((r) => r.pieceId).toSet();
 
-    await (delete(pieceTags)..where((pt) => pt.tagOptionId.equals(id))).go();
-    await (delete(tagOptions)..where((t) => t.id.equals(id))).go();
+      await (delete(pieceTags)..where((pt) => pt.tagOptionId.equals(id))).go();
+      await (delete(tagOptions)..where((t) => t.id.equals(id))).go();
 
-    for (final pieceId in affectedPieceIds) {
-      await _rebuildDenormalizedTagsForPiece(
-        pieceId,
-        touchUpdatedAt: touchUpdatedAt,
-      );
-    }
+      for (final pieceId in affectedPieceIds) {
+        await _rebuildDenormalizedTagsForPiece(
+          pieceId,
+          touchUpdatedAt: touchUpdatedAt,
+        );
+      }
+    });
   }
 
   Future<void> updateTagSortOrders(List<({String id, int sortOrder})> updates) {

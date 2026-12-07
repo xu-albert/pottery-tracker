@@ -317,6 +317,143 @@ void main() {
         expect(data['cloudUrl'], isNotNull);
       },
     );
+
+    test(
+      'converges when the Firestore photo doc does not exist yet, preserving '
+      'all metadata fields and avoiding re-uploads',
+      () async {
+        final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+        final taken = DateTime(2025, 3, 10, 14, 30);
+        final created = DateTime(2025, 3, 11, 9, 0);
+        await db.photosDao.insertPhoto(
+          PhotosCompanion(
+            id: const Value('ph1'),
+            pieceId: const Value('p1'),
+            localPath: Value(file.path),
+            dateTaken: Value(taken),
+            createdAt: Value(created),
+            sortOrder: const Value(3),
+          ),
+        );
+        // No users/$_uid/photos/ph1 doc exists in Firestore.
+        expect((await col('photos').doc('ph1').get()).exists, isFalse);
+
+        await syncService.uploadPhotoFile(_uid, 'ph1');
+
+        final doc = await col('photos').doc('ph1').get();
+        expect(doc.exists, isTrue);
+        final data = doc.data() as Map<String, dynamic>;
+        expect(data['pieceId'], 'p1');
+        expect(data['cloudUrl'], isNotNull);
+        expect((data['dateTaken'] as Timestamp).toDate(), taken);
+        expect((data['createdAt'] as Timestamp).toDate(), created);
+        expect(data['sortOrder'], 3);
+        expect(data['updatedAt'], isA<Timestamp>());
+        expect(
+          (await db.photosDao.getPhotoById('ph1'))!.cloudUrl,
+          data['cloudUrl'],
+        );
+        expect(await syncService.pendingPhotoUploadIds(), isEmpty);
+      },
+    );
+
+    test('preserves newer remote dateTaken and sortOrder when the photo doc '
+        'already exists', () async {
+      final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+      final localTaken = DateTime(2025, 1, 1);
+      final remoteTaken = DateTime(2025, 6, 15, 12, 0);
+      await db.photosDao.insertPhoto(
+        PhotosCompanion(
+          id: const Value('ph1'),
+          pieceId: const Value('p1'),
+          localPath: Value(file.path),
+          dateTaken: Value(localTaken),
+          createdAt: Value(localTaken),
+          sortOrder: const Value(0),
+        ),
+      );
+      await col('photos').doc('ph1').set({
+        'pieceId': 'p1',
+        'dateTaken': Timestamp.fromDate(remoteTaken),
+        'createdAt': Timestamp.fromDate(localTaken),
+        'sortOrder': 5,
+        'updatedAt': Timestamp.fromDate(localTaken),
+      });
+
+      await syncService.uploadPhotoFile(_uid, 'ph1');
+
+      final data =
+          (await col('photos').doc('ph1').get()).data() as Map<String, dynamic>;
+      expect(data['cloudUrl'], isNotNull);
+      expect((data['dateTaken'] as Timestamp).toDate(), remoteTaken);
+      expect(data['sortOrder'], 5);
+    });
+
+    test(
+      'never marks a photo uploaded when its local source file is missing',
+      () async {
+        final now = DateTime(2025);
+        await db.photosDao.insertPhoto(
+          PhotosCompanion(
+            id: const Value('ph-missing'),
+            pieceId: const Value('p1'),
+            localPath: Value('${docsDir.path}/does_not_exist.jpg'),
+            dateTaken: Value(now),
+            createdAt: Value(now),
+          ),
+        );
+        await col('photos').doc('ph-missing').set({'pieceId': 'p1'});
+
+        await syncService.uploadPhotoFile(_uid, 'ph-missing');
+
+        expect(storage.storedFilesMap, isEmpty);
+        expect(
+          (await db.photosDao.getPhotoById('ph-missing'))!.cloudUrl,
+          isNull,
+        );
+        final data =
+            (await col('photos').doc('ph-missing').get()).data()
+                as Map<String, dynamic>;
+        expect(data['cloudUrl'], isNull);
+      },
+    );
+
+    test(
+      'rethrows non-not-found Firestore errors and keeps the photo pending',
+      () async {
+        final failingFirestore = _FailingPhotoUpdateFirestore(
+          FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+        );
+        final service = SyncService(db, failingFirestore, storage);
+        final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+        final now = DateTime(2025);
+        await db.photosDao.insertPhoto(
+          PhotosCompanion(
+            id: const Value('ph1'),
+            pieceId: const Value('p1'),
+            localPath: Value(file.path),
+            dateTaken: Value(now),
+            createdAt: Value(now),
+          ),
+        );
+        await failingFirestore.doc('users/$_uid/photos/ph1').set({
+          'pieceId': 'p1',
+        });
+
+        await expectLater(
+          service.uploadPhotoFile(_uid, 'ph1'),
+          throwsA(
+            isA<FirebaseException>().having(
+              (e) => e.code,
+              'code',
+              'unavailable',
+            ),
+          ),
+        );
+        expect((await db.photosDao.getPhotoById('ph1'))!.cloudUrl, isNull);
+        expect(await service.pendingPhotoUploadIds(), {'ph1'});
+      },
+    );
   });
 
   group('pushClay', () {
@@ -651,6 +788,54 @@ void main() {
       expect(data['updatedAt'], isNotNull);
       // Original data preserved (merge: true)
       expect(data['pieceId'], 'p1');
+    });
+
+    test(
+      'deletes orphaned pieceGlazes docs when tombstoning a glaze',
+      () async {
+        await col('glazes').doc('g1').set({'name': 'Celadon'});
+        await col('pieceGlazes').doc('pg-1').set({
+          'pieceId': 'p1',
+          'glazeOptionId': 'g1',
+          'sortOrder': 0,
+        });
+        await col('pieceGlazes').doc('pg-2').set({
+          'pieceId': 'p2',
+          'glazeOptionId': 'g1',
+          'sortOrder': 0,
+        });
+        await col('pieceGlazes').doc('pg-other').set({
+          'pieceId': 'p1',
+          'glazeOptionId': 'g2',
+          'sortOrder': 1,
+        });
+
+        await syncService.pushDeletion(_uid, 'glazes', 'g1');
+
+        final glazeDoc = await col('glazes').doc('g1').get();
+        expect((glazeDoc.data() as Map)['deletedAt'], isNotNull);
+        final remaining = await col('pieceGlazes').get();
+        expect(remaining.docs.map((d) => d.id), ['pg-other']);
+      },
+    );
+
+    test('deletes orphaned pieceTags docs when tombstoning a tag', () async {
+      await col('tags').doc('t1').set({'name': 'Gift'});
+      await col(
+        'pieceTags',
+      ).doc('pt-1').set({'pieceId': 'p1', 'tagOptionId': 't1', 'sortOrder': 0});
+      await col('pieceTags').doc('pt-other').set({
+        'pieceId': 'p1',
+        'tagOptionId': 't2',
+        'sortOrder': 1,
+      });
+
+      await syncService.pushDeletion(_uid, 'tags', 't1');
+
+      final tagDoc = await col('tags').doc('t1').get();
+      expect((tagDoc.data() as Map)['deletedAt'], isNotNull);
+      final remaining = await col('pieceTags').get();
+      expect(remaining.docs.map((d) => d.id), ['pt-other']);
     });
   });
 
@@ -2396,6 +2581,75 @@ class _ScriptedReference implements Reference {
     if (failure != null) throw failure;
     return _inner.listAll();
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FailingPhotoUpdateFirestore extends FakeFirebaseFirestore {
+  _FailingPhotoUpdateFirestore(this.error);
+
+  final Object error;
+
+  @override
+  DocumentReference<Map<String, dynamic>> doc(String path) {
+    final inner = super.doc(path);
+    return path.split('/').length == 2
+        ? _FailingPhotoUserDoc(inner, error)
+        : inner;
+  }
+}
+
+// ignore: subtype_of_sealed_class
+class _FailingPhotoUserDoc implements DocumentReference<Map<String, dynamic>> {
+  _FailingPhotoUserDoc(this._inner, this._error);
+
+  final DocumentReference<Map<String, dynamic>> _inner;
+  final Object _error;
+
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String path) {
+    final col = _inner.collection(path);
+    return path == 'photos' ? _FailingPhotoCollection(col, _error) : col;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// ignore: subtype_of_sealed_class
+class _FailingPhotoCollection
+    implements CollectionReference<Map<String, dynamic>> {
+  _FailingPhotoCollection(this._inner, this._error);
+
+  final CollectionReference<Map<String, dynamic>> _inner;
+  final Object _error;
+
+  @override
+  DocumentReference<Map<String, dynamic>> doc([String? path]) =>
+      _FailingPhotoDoc(_inner.doc(path), _error);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// ignore: subtype_of_sealed_class
+class _FailingPhotoDoc implements DocumentReference<Map<String, dynamic>> {
+  _FailingPhotoDoc(this._inner, this._error);
+
+  final DocumentReference<Map<String, dynamic>> _inner;
+  final Object _error;
+
+  @override
+  Future<void> update(Map<Object, Object?> data) => Future<void>.error(_error);
+
+  @override
+  Future<void> set(Map<String, dynamic> data, [SetOptions? options]) =>
+      _inner.set(data, options);
+
+  @override
+  Future<DocumentSnapshot<Map<String, dynamic>>> get([GetOptions? options]) =>
+      _inner.get(options);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

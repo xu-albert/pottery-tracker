@@ -216,15 +216,14 @@ class _ManageTagsScreenState extends ConsumerState<ManageTagsScreen> {
                       currentColor != null &&
                       color.toARGB32() == currentColor.toARGB32();
                   return GestureDetector(
-                    onTap: () {
-                      ref
-                          .read(materialsDaoProvider)
+                    onTap: () async {
+                      await ref
+                          .read(materialWriterProvider)
                           .updateTagColor(
                             tag.id,
                             TagColorPresets.colorToHex(color),
                           );
-                      ref.read(syncTriggerProvider).afterTagWrite(tag.id);
-                      Navigator.of(ctx).pop();
+                      if (ctx.mounted) Navigator.of(ctx).pop();
                     },
                     child: Container(
                       width: 44,
@@ -330,8 +329,7 @@ class _ManageTagsScreenState extends ConsumerState<ManageTagsScreen> {
     if (newName != null &&
         newName.trim().isNotEmpty &&
         newName.trim() != tag.name) {
-      await ref.read(materialsDaoProvider).updateTagName(tag.id, newName);
-      await ref.read(syncTriggerProvider).afterTagWrite(tag.id);
+      await ref.read(materialWriterProvider).renameTag(tag.id, newName);
     }
   }
 
@@ -356,8 +354,7 @@ class _ManageTagsScreenState extends ConsumerState<ManageTagsScreen> {
     );
 
     if (confirmed == true) {
-      await ref.read(materialsDaoProvider).deleteTag(tag.id);
-      await ref.read(syncTriggerProvider).afterMaterialDeletion('tags', tag.id);
+      await ref.read(materialWriterProvider).deleteTag(tag.id);
     }
   }
 }

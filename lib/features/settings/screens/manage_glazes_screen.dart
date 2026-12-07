@@ -243,8 +243,7 @@ class _ManageGlazesScreenState extends ConsumerState<ManageGlazesScreen> {
     if (newName != null &&
         newName.trim().isNotEmpty &&
         newName.trim() != glaze.name) {
-      await ref.read(materialsDaoProvider).updateGlazeName(glaze.id, newName);
-      await ref.read(syncTriggerProvider).afterGlazeWrite(glaze.id);
+      await ref.read(materialWriterProvider).renameGlaze(glaze.id, newName);
     }
   }
 
@@ -272,10 +271,7 @@ class _ManageGlazesScreenState extends ConsumerState<ManageGlazesScreen> {
     );
 
     if (confirmed == true) {
-      await ref.read(materialsDaoProvider).deleteGlaze(glaze.id);
-      await ref
-          .read(syncTriggerProvider)
-          .afterMaterialDeletion('glazes', glaze.id);
+      await ref.read(materialWriterProvider).deleteGlaze(glaze.id);
     }
   }
 }

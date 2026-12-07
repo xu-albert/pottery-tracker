@@ -1399,6 +1399,129 @@ void main() {
       },
     );
   });
+
+  group('material deletion & rename cross-device convergence', () {
+    test('deleting a synced glaze or tag removes remote junctions so neither '
+        'device resurrects zombie links on pull', () async {
+      final t0 = DateTime.now().subtract(const Duration(hours: 1));
+      await insertPiece(dbA, 'p1', title: 'Bowl', at: t0);
+      await insertPiece(dbA, 'p2', title: 'Mug', at: t0);
+      await insertGlaze(dbA, 'g1', 'Celadon');
+      await insertGlaze(dbA, 'g2', 'Tenmoku');
+      await dbA
+          .into(dbA.tagOptions)
+          .insert(
+            TagOptionsCompanion.insert(id: 't1', name: 'Gift', createdAt: t0),
+          );
+      await dbA.materialsDao.setGlazesForPiece('p1', ['g1']);
+      await dbA.materialsDao.setGlazesForPiece('p2', ['g1', 'g2']);
+      await dbA.materialsDao.setTagsForPiece('p1', ['t1']);
+      await a.pushPiece(_uid, 'p1');
+      await a.pushPiece(_uid, 'p2');
+      await a.pushGlaze(_uid, 'g1');
+      await a.pushGlaze(_uid, 'g2');
+      await a.pushTag(_uid, 't1');
+      await a.pushPieceGlazes(_uid, 'p1');
+      await a.pushPieceGlazes(_uid, 'p2');
+      await a.pushPieceTags(_uid, 'p1');
+
+      // Both devices start fully synced.
+      await a.pullAll(_uid);
+      await b.pullAll(_uid);
+      expect((await dbB.piecesDao.getPieceById('p1'))!.glazes, 'Celadon');
+      expect(
+        (await dbB.piecesDao.getPieceById('p2'))!.glazes,
+        'Celadon, Tenmoku',
+      );
+      expect((await dbB.piecesDao.getPieceById('p1'))!.tags, 'Gift');
+
+      // Device A deletes g1 and t1 and pushes their deletions.
+      await dbA.materialsDao.deleteGlaze('g1');
+      await dbA.materialsDao.deleteTag('t1');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await a.pushDeletion(_uid, 'glazes', 'g1');
+      await a.pushDeletion(_uid, 'tags', 't1');
+
+      // Remote junction collections contain no orphaned g1 or t1 docs.
+      final remoteGlazes = await col('pieceGlazes').get();
+      expect(remoteGlazes.docs.map((d) => (d.data() as Map)['glazeOptionId']), [
+        'g2',
+      ]);
+      expect((await col('pieceTags').get()).docs, isEmpty);
+
+      // Device A's own closing pull must not resurrect deleted junction rows.
+      await a.pullChangedSince(_uid);
+      expect(await dbA.select(dbA.pieceGlazes).get(), hasLength(1));
+      expect(await dbA.select(dbA.pieceTags).get(), isEmpty);
+
+      // Device B pulls incrementally and converges without zombie rows.
+      await b.pullChangedSince(_uid);
+      expect(await dbB.materialsDao.getGlazesForPiece('p1'), isEmpty);
+      expect(
+        (await dbB.materialsDao.getGlazesForPiece('p2')).map((g) => g.id),
+        ['g2'],
+      );
+      expect(await dbB.materialsDao.getTagsForPiece('p1'), isEmpty);
+      expect((await dbB.piecesDao.getPieceById('p1'))!.glazes, isNull);
+      expect((await dbB.piecesDao.getPieceById('p2'))!.glazes, 'Tenmoku');
+      expect((await dbB.piecesDao.getPieceById('p1'))!.tags, isNull);
+      expect(await dbB.select(dbB.pieceGlazes).get(), hasLength(1));
+      expect(await dbB.select(dbB.pieceTags).get(), isEmpty);
+    });
+
+    test('a glaze or tag renamed on another device rebuilds denormalized piece '
+        'text even when that piece has a queued local link edit', () async {
+      final t0 = DateTime.now().subtract(const Duration(hours: 1));
+      await insertPiece(dbA, 'p1', title: 'Bowl', at: t0);
+      await insertGlaze(dbA, 'g1', 'Celadon');
+      await dbA
+          .into(dbA.tagOptions)
+          .insert(
+            TagOptionsCompanion.insert(id: 't1', name: 'Gift', createdAt: t0),
+          );
+      await dbA.materialsDao.setGlazesForPiece('p1', ['g1']);
+      await dbA.materialsDao.setTagsForPiece('p1', ['t1']);
+      await a.pushPiece(_uid, 'p1');
+      await a.pushGlaze(_uid, 'g1');
+      await a.pushTag(_uid, 't1');
+      await a.pushPieceGlazes(_uid, 'p1');
+      await a.pushPieceTags(_uid, 'p1');
+      await b.pullAll(_uid);
+
+      // Device A renames g1 and t1.
+      await dbA.materialsDao.updateGlazeName('g1', 'Celadon Blue');
+      await dbA.materialsDao.updateTagName('t1', 'Gifted');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await a.pushGlaze(_uid, 'g1');
+      await a.pushTag(_uid, 't1');
+
+      // Device B has queued pushPieceGlazes/pushPieceTags so _pullJunctions
+      // skips p1, yet _insertGlazeFromRemote/_insertTagFromRemote still
+      // rebuilds denormalized text without moving p1.updatedAt.
+      final queueB = SyncQueue();
+      await queueB.enqueue(
+        const SyncQueueEntry(
+          operation: SyncOperation.pushPieceGlazes,
+          entityId: 'p1',
+        ),
+      );
+      await queueB.enqueue(
+        const SyncQueueEntry(
+          operation: SyncOperation.pushPieceTags,
+          entityId: 'p1',
+        ),
+      );
+      final stampBefore = (await dbB.piecesDao.getPieceById('p1'))!.updatedAt;
+      final serviceB = SyncService(dbB, firestore, storage, queue: queueB);
+
+      await serviceB.pullChangedSince(_uid);
+
+      final piece = (await dbB.piecesDao.getPieceById('p1'))!;
+      expect(piece.glazes, 'Celadon Blue');
+      expect(piece.tags, 'Gifted');
+      expect(piece.updatedAt, stampBefore);
+    });
+  });
 }
 
 /// A fake Firestore that runs [afterQuery] once a read of a collection in a
