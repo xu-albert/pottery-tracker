@@ -149,7 +149,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 
 See §11 for the full prioritized list. Highlights: no test for `configureSqlCipher`'s call
 site in `AppDatabase.open()` (§11-P0); no widget tests for the piece-detail screen
-or the photo-reorder screen — pure-checklist manual coverage today (§6.5, §6.7).
+or the photo-reorder screen — pure-checklist manual coverage today (§6.5).
 
 ### 2.4 How to run
 
@@ -840,7 +840,7 @@ brief — this is the backlog the plan promised instead).
 | Two core-audit fixes have no behavioural guard: that iOS launch never deletes the Keychain item holding the database key (PT-CORE-01 has only `app_delegate_test.dart`, a static check that no Runner source calls `SecItemDelete`), and the Gradle check that refuses a strict Android release without a web OAuth client (PT-CORE-07). | Medium for PT-CORE-01 — reintroducing a launch-time Keychain wipe makes an existing journal unopenable; low for PT-CORE-07 | Medium — a hosted RunnerTests case that stores a secure-storage item and runs the launch path, run on Xcode Cloud; a Gradle TestKit or CI dry-run for the release check |
 | No dynamic-type / font-scale golden tests. | Low-medium | Small–medium |
 | No color-contrast verification, even one-time, for tag chip palette or splash sepia background. | Low | Small |
-| No widget tests for piece-detail screen, Manage Clays/Glazes/Tags screens, or the photo-reorder screen — pure manual coverage today. | Medium (piece-detail is the highest-traffic screen) | Medium — largest of the "add tests" items, worth splitting per screen |
+| No widget tests for piece-detail screen or the photo-reorder screen — pure manual coverage today. | Medium (piece-detail is the highest-traffic screen) | Medium — largest of the "add tests" items, worth splitting per screen |
 
 ### P3 — nice to have
 | Gap | Risk | Effort |
