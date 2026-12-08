@@ -1198,10 +1198,10 @@ abstract class AppLocalizations {
   /// **'The journal on this phone was encrypted with a key this phone no longer has, so it can\'t be read on its own.'**
   String get recoveryMessageKeyMismatch;
 
-  /// Recovery hint when the restored preferences name a synced account: the pieces can be downloaded again, but edits the old phone never pushed are not in the cloud
+  /// Recovery hint when the restored preferences name a synced account: pieces and photos can be downloaded again, but edits the old phone never pushed are not in the cloud
   ///
   /// In en, this message translates to:
-  /// **'This journal was backed up to an account. Sign in with it and your pieces are downloaded again; the photos already on this phone are kept. Changes the old phone never finished backing up are lost.'**
+  /// **'This journal was backed up to an account. Sign in with it to download your pieces and photos again. Changes the old phone never finished backing up are lost.'**
   String get recoveryCloudHint;
 
   /// Recovery hint when no synced account is recorded: the data existed on the old phone only
@@ -1258,10 +1258,10 @@ abstract class AppLocalizations {
   /// **'Download your pieces again?'**
   String get recoveryRedownloadConfirmTitle;
 
-  /// Confirmation body before discarding an unreadable database that has a cloud copy; states that photo files are kept and that unsynced changes from the old phone are not
+  /// Confirmation body before discarding an unreadable database that has a cloud copy; states that pieces and photos are re-downloaded and that unsynced changes from the old phone are lost
   ///
   /// In en, this message translates to:
-  /// **'The unreadable copy on this phone is removed. Your photos stay, and your pieces are downloaded again once you sign in. Any changes the old phone never finished backing up are lost.'**
+  /// **'The unreadable copy on this phone is removed, and your pieces and photos are downloaded again once you sign in. Any changes the old phone never finished backing up are lost.'**
   String get recoveryRedownloadConfirmMessage;
 
   /// Confirming button of the re-download dialog

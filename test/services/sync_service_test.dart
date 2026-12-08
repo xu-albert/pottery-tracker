@@ -307,7 +307,8 @@ void main() {
         await syncService.uploadPhotoFile(_uid, 'ph1');
 
         const path = 'users/$_uid/photos/p1/ph1.jpg';
-        expect(storage.storedFilesMap.keys, [path]);
+        expect(storage.storedDataMap.keys, [path]);
+        expect(storage.storedDataMap[path], [1, 2]);
         expect(SyncService.photoStoragePath(_uid, 'p1', 'ph1'), path);
         expect(
           storage.storedSettableMetadataMap[path]!['contentType'],
@@ -1899,7 +1900,10 @@ void main() {
         await syncService.uploadPhotoFile(_uid, 'ph1');
 
         const storagePath = 'users/$_uid/photos/p1/ph1.jpg';
-        expect(storage.storedFilesMap[storagePath]?.path, currentFile.path);
+        expect(
+          storage.storedDataMap[storagePath],
+          currentFile.readAsBytesSync(),
+        );
         expect((await db.photosDao.getPhotoById('ph1'))!.cloudUrl, isNotNull);
         expect(
           ((await col('photos').doc('ph1').get()).data() as Map)['cloudUrl'],

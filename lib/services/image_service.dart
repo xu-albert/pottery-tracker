@@ -9,6 +9,7 @@ import 'package:exif/exif.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:uuid/uuid.dart';
 import 'orphan_photo_sweeper.dart';
+import 'photo_encryption_service.dart';
 import 'photo_paths.dart';
 import 'telemetry_service.dart';
 
@@ -67,6 +68,7 @@ class ImageService {
   final TelemetryService _telemetry;
   final InFlightPhotoTracker? _inFlight;
   final void Function()? _onCleanupFailed;
+  final PhotoEncryptionService _encryption;
 
   ImageService({
     CompressFunction? compress,
@@ -75,12 +77,14 @@ class ImageService {
     TelemetryService? telemetry,
     InFlightPhotoTracker? inFlightTracker,
     void Function()? onCleanupFailed,
+    PhotoEncryptionService? encryption,
   }) : _compress = compress ?? FlutterImageCompress.compressWithList,
        _writeFile = writeFile ?? _writeBytes,
        _deleteFile = deleteFile ?? _defaultDeleteFile,
        _telemetry = telemetry ?? TelemetryService(),
        _inFlight = inFlightTracker,
-       _onCleanupFailed = onCleanupFailed;
+       _onCleanupFailed = onCleanupFailed,
+       _encryption = encryption ?? PhotoEncryptionService.passthrough();
 
   static Future<void> _writeBytes(String path, Uint8List bytes) =>
       File(path).writeAsBytes(bytes);
@@ -148,8 +152,8 @@ class ImageService {
 
       final mainDiskPath = p.join(photoDir.path, '$photoId.jpg');
       final thumbDiskPath = p.join(photoDir.path, '${photoId}_thumb.jpg');
-      await _writeFile(mainDiskPath, mainBytes);
-      await _writeFile(thumbDiskPath, thumbBytes);
+      await _writeFile(mainDiskPath, _encryption.encrypt(mainBytes));
+      await _writeFile(thumbDiskPath, _encryption.encrypt(thumbBytes));
     } catch (e, st) {
       unawaited(
         _telemetry.recordNonFatal(

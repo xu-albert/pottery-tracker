@@ -8,9 +8,12 @@ import '../../../database/daos/pieces_dao.dart';
 import '../../../models/display_date.dart';
 import '../../../models/piece_stage.dart';
 import '../../../providers/materials_provider.dart';
+import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
 import '../../../providers/photos_provider.dart';
+import '../../../services/photo_encryption_service.dart';
 import '../../../services/photo_paths.dart';
+import '../../../widgets/encrypted_file_image.dart';
 import '../../../widgets/stage_badge.dart';
 import '../../../widgets/tag_chip.dart';
 
@@ -25,6 +28,7 @@ class PieceRow extends ConsumerWidget {
     final photosAsync = ref.watch(photosForPieceProvider(piece.piece.id));
     final tagColorMap = ref.watch(tagColorMapProvider);
     final photoPaths = ref.watch(photoPathsProvider);
+    final photoEncryption = ref.watch(photoEncryptionProvider);
     final title = piece.piece.title ?? 'Untitled Piece';
     final stage = piece.piece.stage != null
         ? PieceStage.values.byName(piece.piece.stage!)
@@ -84,7 +88,12 @@ class PieceRow extends ConsumerWidget {
               photosAsync.when(
                 loading: () => _buildPhotoRowPlaceholder(context),
                 error: (_, _) => _buildPhotoRowPlaceholder(context),
-                data: (photos) => _buildPhotoRow(context, photos, photoPaths),
+                data: (photos) => _buildPhotoRow(
+                  context,
+                  photos,
+                  photoPaths,
+                  photoEncryption,
+                ),
               ),
               if (metadataChips.isNotEmpty) ...[
                 const SizedBox(height: 6),
@@ -158,6 +167,7 @@ class PieceRow extends ConsumerWidget {
     BuildContext context,
     List<Photo> photos,
     PhotoPaths photoPaths,
+    PhotoEncryptionService photoEncryption,
   ) {
     if (photos.isEmpty) {
       return _buildPhotoRowPlaceholder(context);
@@ -170,6 +180,7 @@ class PieceRow extends ConsumerWidget {
     return _ScrollablePhotoRow(
       photos: photos,
       photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
       thumbSize: thumbSize,
       placeholderBuilder: _placeholderTile,
     );
@@ -204,12 +215,14 @@ class PieceRow extends ConsumerWidget {
 class _ScrollablePhotoRow extends StatefulWidget {
   final List<Photo> photos;
   final PhotoPaths photoPaths;
+  final PhotoEncryptionService photoEncryption;
   final double thumbSize;
   final Widget Function() placeholderBuilder;
 
   const _ScrollablePhotoRow({
     required this.photos,
     required this.photoPaths,
+    required this.photoEncryption,
     required this.thumbSize,
     required this.placeholderBuilder,
   });
@@ -281,11 +294,14 @@ class _ScrollablePhotoRowState extends State<_ScrollablePhotoRow> {
                   width: widget.thumbSize,
                   height: widget.thumbSize,
                   child: file.existsSync()
-                      ? Image.file(
-                          file,
+                      ? Image(
                           key: ValueKey(file.path),
+                          image: encryptedFileImageProvider(
+                            file,
+                            encryption: widget.photoEncryption,
+                            cacheWidth: AppSizes.thumbnailSize.toInt(),
+                          ),
                           fit: BoxFit.cover,
-                          cacheWidth: AppSizes.thumbnailSize.toInt(),
                           errorBuilder: (_, _, _) =>
                               widget.placeholderBuilder(),
                         )

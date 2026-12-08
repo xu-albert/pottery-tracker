@@ -633,7 +633,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get recoveryCloudHint =>
-      'This journal was backed up to an account. Sign in with it and your pieces are downloaded again; the photos already on this phone are kept. Changes the old phone never finished backing up are lost.';
+      'This journal was backed up to an account. Sign in with it to download your pieces and photos again. Changes the old phone never finished backing up are lost.';
 
   @override
   String get recoveryLocalOnlyHint =>
@@ -668,7 +668,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get recoveryRedownloadConfirmMessage =>
-      'The unreadable copy on this phone is removed. Your photos stay, and your pieces are downloaded again once you sign in. Any changes the old phone never finished backing up are lost.';
+      'The unreadable copy on this phone is removed, and your pieces and photos are downloaded again once you sign in. Any changes the old phone never finished backing up are lost.';
 
   @override
   String get recoveryRedownloadConfirm => 'Remove and sign in';

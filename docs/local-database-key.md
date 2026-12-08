@@ -85,7 +85,7 @@ database once one can actually be opened. Nothing is ever created over the user'
 | Restored device has… | User class | What the user sees | What happens |
 |---|---|---|---|
 | database + **transfer backup** | either | "This phone can't open your pottery journal" with the backup explanation, a passphrase field and **Unlock** (primary). Wrong passphrase → inline "That passphrase doesn't match." | `TransferKeyBackup.read(passphrase)` unwraps the key; the database is opened and probed with it *first*, then the key is stored under the pinned options. Everything is in place — stamp, sign-in flag, photos. Next launch is ordinary. |
-| database + **owner stamp**, no backup | cloud-sync | Same title; "This journal was backed up to an account. Sign in with it and your pieces are downloaded again; the photos already on this phone are kept. Changes the old phone never finished backing up are lost." **Sign in and download again** (primary) behind a non-destructive confirmation that repeats the unsynced-change loss. | `redownloadFromCloud()`: delete the database and its `-wal/-shm/-journal`, the transfer backup, the owner stamp, the contested flag, every `lastPulledAt_*` watermark (else the next pull is incremental and skips everything) and the sync queue; set `hasCompletedOnboarding=false` so the router lands on sign-in and `deferOrphanPhotoSweepUntilSync=true` (`OrphanPhotoSweeper.deferSweepUntilSyncKey`) so startup/resume orphan sweeps do not delete the kept files before SQLite is repopulated; create a key, open empty. **Photo files are kept**: the incremental pull that follows the first sync's pushes (`pullChangedSince`) downloads only photos whose `localPath` is missing, so the restored files are reused, and the completed sync clears the sweep deferral flag. |
+| database + **owner stamp**, no backup | cloud-sync | Same title; "This journal was backed up to an account. Sign in with it to download your pieces and photos again. Changes the old phone never finished backing up are lost." **Sign in and download again** (primary) behind a non-destructive confirmation that repeats the unsynced-change loss. | `redownloadFromCloud()`: delete the database and its `-wal/-shm/-journal`, the transfer backup, any `PTE1`-encrypted photo files under `photos/` (which cannot be decrypted under the new device key), the owner stamp, the contested flag, every `lastPulledAt_*` watermark (else the next pull is incremental and skips everything) and the sync queue; set `hasCompletedOnboarding=false` so the router lands on sign-in; create a key, open empty. Legacy plaintext photo files from pre-encryption backups are kept and `deferOrphanPhotoSweepUntilSync=true` (`OrphanPhotoSweeper.deferSweepUntilSyncKey`) is set only when such files remain, so startup/resume orphan sweeps do not delete them before SQLite is repopulated. Encrypted photos are re-downloaded from Cloud Storage and encrypted under the new key. |
 | database only, **no stamp, no backup** | local-only | Same title; "This journal was kept on the old phone only and never signed in, so there is no cloud copy to download. Without its transfer passphrase, its pieces can't be recovered here." Only **Start fresh without them**, red, behind a destructive confirmation that names the one remaining way out (set a passphrase on the old phone, back up again). | `startFresh()`: as above, plus deleting the `photos/` directory and the image-picker temp files, and clearing `deferOrphanPhotoSweepUntilSync` instead of setting it. Reported if it fails; never silent. |
 
 A key that is present but does not decrypt the file (`keyMismatch`, rare) reaches the same screen
@@ -191,9 +191,17 @@ the vector the manifest closes, for a path Android users have never had.
   `sync_service.dart` deletes the transfer backup and rotates the key in `deleteLocalData`, and
   exposes the watermark prefix. `sync_queue.dart` and `auth_provider.dart` each made one private
   constant public so the bootstrap can clear them.
-- The duplicate-column migration step (separate task), photo encryption at rest (L3, separate
-  decision), `NSURLIsExcludedFromBackupKey` on the database (the design *relies* on the database
-  being backed up).
+- The duplicate-column migration step (separate task), `NSURLIsExcludedFromBackupKey` on the
+  database (the design *relies* on the database being backed up).
+- **Photo encryption at rest (L3):** piece photos and thumbnails under `Documents/photos/` are
+  encrypted at rest with `PhotoEncryptionService` (`PTE1` envelope: RFC 8439 ChaCha20 +
+  HMAC-SHA256 Encrypt-then-MAC, with encryption and MAC subkeys derived via HKDF-SHA256 from the
+  active SQLCipher database key). Deriving from the database key keeps one key lifecycle: iOS
+  transfer passphrase restores unlock both the database and its photos together, and
+  `SyncService.deleteLocalData` rotates both together. Legacy plaintext JPEGs are migrated in place
+  atomically on startup, and `EncryptedFileImage` decrypts in memory without writing plaintext temp
+  files to disk. Cloud Storage still stores standard JPEGs (decrypted on upload, encrypted on
+  download).
 - The database key is rotated only at erase (above) — never on recovery, never on a launch.
 
 ## What headless verification cannot cover

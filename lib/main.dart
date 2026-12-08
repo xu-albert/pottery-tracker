@@ -20,12 +20,14 @@ import 'features/recovery/screens/database_recovery_screen.dart';
 import 'features/recovery/screens/launch_failed_screen.dart';
 import 'firebase_options.dart';
 import 'providers/database_provider.dart';
+import 'providers/photo_encryption_provider.dart';
 import 'providers/photo_paths_provider.dart';
 import 'providers/sync_provider.dart';
 import 'providers/pieces_provider.dart';
 import 'providers/transfer_provider.dart';
 import 'services/encryption_key_service.dart';
 import 'services/orphan_photo_sweeper.dart';
+import 'services/photo_encryption_service.dart';
 import 'services/photo_health_service.dart';
 import 'services/photo_paths.dart';
 import 'services/sync_service.dart';
@@ -188,9 +190,11 @@ Future<LocalDatabaseBootstrap> _bootstrap() async {
 /// a database it could; or opening failed outright, and the failure is shown
 /// with a retry rather than left as a launch image that never goes away.
 Future<void> _launch() async {
+  final LocalDatabaseBootstrap bootstrap;
   final LocalDatabaseLaunch launch;
   try {
-    launch = await (await _bootstrap()).launch();
+    bootstrap = await _bootstrap();
+    launch = await bootstrap.launch();
   } catch (error, stack) {
     debugPrint('Opening the local database failed: $error');
     await TelemetryService.shared.setCustomKey('db_launch', 'failed');
@@ -217,7 +221,7 @@ Future<void> _launch() async {
           attributes: {'outcome': 'ready'},
         ),
       );
-      await _runPotteryApp(database);
+      await _runPotteryApp(database, masterKey: bootstrap.activeKey);
     case LocalDatabaseUnreadable(:final recovery):
       unawaited(
         TelemetryService.shared.setCustomKey('db_launch', 'unreadable'),
@@ -238,7 +242,8 @@ Future<void> _launch() async {
         PreLaunchApp(
           child: DatabaseRecoveryScreen(
             recovery: recovery,
-            onRecovered: _runPotteryApp,
+            onRecovered: (db) =>
+                _runPotteryApp(db, masterKey: bootstrap.activeKey),
           ),
         ),
       );
@@ -343,8 +348,54 @@ Future<OrphanSweepResult> sweepStartupOrphanPhotos({
   );
 }
 
-Future<void> _runPotteryApp(AppDatabase db) async {
+/// Encrypts any remaining legacy plaintext photo files in `Documents/photos/`
+/// on startup without blocking launch.
+///
+/// Skips while the device is locked (foreign account or pending wipe) so
+/// another account's library is never modified.
+@visibleForTesting
+Future<PhotoMigrationResult> migrateStartupPlaintextPhotos({
+  required Directory documentsDir,
+  required PhotoEncryptionService photoEncryption,
+  required SharedPreferences prefs,
+  String? Function()? currentUid,
+}) {
+  bool shouldAbort() {
+    if (prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+      return true;
+    }
+
+    String? uid;
+    try {
+      uid = currentUid != null
+          ? currentUid()
+          : (Firebase.apps.isNotEmpty
+                ? FirebaseAuth.instance.currentUser?.uid
+                : null);
+    } catch (_) {
+      uid = null;
+    }
+
+    final localOwner = prefs.getString(SyncService.localDataOwnerKey);
+    final deviceContested =
+        prefs.getBool(SyncService.deviceContestedKey) ?? false;
+    final hasUid = uid != null && uid.isNotEmpty;
+    final hasLocalOwner = localOwner != null && localOwner.isNotEmpty;
+    return hasUid ? (hasLocalOwner && localOwner != uid) : deviceContested;
+  }
+
+  return photoEncryption.migratePlaintextPhotos(
+    documentsDir: documentsDir,
+    shouldAbort: shouldAbort,
+    telemetry: TelemetryService.shared,
+  );
+}
+
+Future<void> _runPotteryApp(AppDatabase db, {String? masterKey}) async {
   final photoPaths = PhotoPaths(_documentsDir.path);
+  final photoEncryption = masterKey != null && masterKey.isNotEmpty
+      ? PhotoEncryptionService(masterKey: masterKey)
+      : PhotoEncryptionService.passthrough();
   var repaired = 0;
   // Normalize any legacy absolute photo paths left by earlier versions before
   // the first frame renders. Non-fatal on error because PhotoPaths also
@@ -380,6 +431,13 @@ Future<void> _runPotteryApp(AppDatabase db) async {
   unawaited(
     sweepStartupOrphanPhotos(db: db, photoPaths: photoPaths, prefs: prefs),
   );
+  unawaited(
+    migrateStartupPlaintextPhotos(
+      documentsDir: _documentsDir,
+      photoEncryption: photoEncryption,
+      prefs: prefs,
+    ),
+  );
 
   // Review-prompt session tracking
   final sessions = prefs.getInt('review_prompt_session_count') ?? 0;
@@ -399,6 +457,7 @@ Future<void> _runPotteryApp(AppDatabase db) async {
       overrides: [
         databaseProvider.overrideWithValue(db),
         photoPathsProvider.overrideWithValue(photoPaths),
+        photoEncryptionProvider.overrideWithValue(photoEncryption),
         transferKeyBackupProvider.overrideWithValue(_transferBackup),
         // Read before runApp so the read-only lock is correct on the first
         // frame: a device belonging to another account must never render the
