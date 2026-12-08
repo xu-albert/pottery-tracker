@@ -14,6 +14,7 @@ import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/services/encryption_key_service.dart';
 import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
+import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -578,6 +579,39 @@ void main() {
       );
       expect(platform.values[_keyName], isNotNull);
       expect(platform.values[_markerName], '2');
+    });
+
+    test('redownloadFromCloud deletes encrypted photo files that the new key '
+        'cannot decrypt and clears deferSweepUntilSyncKey', () async {
+      final oldEnc = PhotoEncryptionService(masterKey: _oldPhoneKey);
+      final photoFile = File('${docs.path}/photos/p1/ph1.jpg')
+        ..writeAsBytesSync(oldEnc.encrypt(Uint8List.fromList([0xFF, 0xD8, 1])));
+
+      final db = await recovery.redownloadFromCloud();
+      opened.add(db);
+
+      expect(photoFile.existsSync(), isFalse);
+      expect(Directory('${docs.path}/photos/p1').existsSync(), isFalse);
+      expect(prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey), isNull);
+    });
+
+    test('unlockWithPassphrase exposes activeKey that decrypts restored '
+        'encrypted photos from the old phone', () async {
+      await backup.write(databaseKey: _oldPhoneKey, passphrase: 'my passphrase');
+      final oldEnc = PhotoEncryptionService(masterKey: _oldPhoneKey);
+      final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 42]);
+      final photoFile = File('${docs.path}/photos/p1/ph1.jpg')
+        ..writeAsBytesSync(oldEnc.encrypt(jpeg));
+
+      final instance = bootstrap();
+      final launch = await instance.launch();
+      final rec = (launch as LocalDatabaseUnreadable).recovery;
+      final db = await rec.unlockWithPassphrase('my passphrase');
+      opened.add(db);
+
+      expect(instance.activeKey, _oldPhoneKey);
+      final restoredEnc = PhotoEncryptionService(masterKey: instance.activeKey!);
+      expect(await restoredEnc.readPhotoBytes(photoFile), equals(jpeg));
     });
 
     test('startFresh discards the photo files as well, which settles an '

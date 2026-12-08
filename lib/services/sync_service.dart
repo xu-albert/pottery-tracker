@@ -14,6 +14,7 @@ import '../database/transfer_key_backup.dart';
 import 'encryption_key_service.dart';
 import 'image_service.dart' show CompressFunction;
 import 'orphan_photo_sweeper.dart';
+import 'photo_encryption_service.dart';
 import 'photo_health_service.dart';
 import 'photo_paths.dart';
 import 'sync_queue.dart';
@@ -105,6 +106,7 @@ class SyncService {
   final CompressFunction _compress;
   final TelemetryService _telemetry;
   final OrphanPhotoSweeper _orphanSweeper;
+  final PhotoEncryptionService _photoEncryption;
 
   SyncService(
     AppDatabase db,
@@ -117,6 +119,7 @@ class SyncService {
     CompressFunction? compress,
     TelemetryService? telemetry,
     OrphanPhotoSweeper? orphanSweeper,
+    PhotoEncryptionService? photoEncryption,
   }) : this._(
          db,
          firestore,
@@ -128,6 +131,7 @@ class SyncService {
          compress ?? FlutterImageCompress.compressWithList,
          telemetry ?? TelemetryService(),
          orphanSweeper ?? OrphanPhotoSweeper.shared,
+         photoEncryption ?? PhotoEncryptionService.passthrough(),
        );
 
   SyncService._(
@@ -141,6 +145,7 @@ class SyncService {
     this._compress,
     this._telemetry,
     this._orphanSweeper,
+    this._photoEncryption,
   ) : _trigger = trigger ?? SyncTrigger(_queue);
 
   Future<PhotoPaths> _resolvePhotoPaths() async {
@@ -455,6 +460,9 @@ class SyncService {
       }
       return e;
     }
+    if (_photoEncryption.isEnabled) {
+      _photoEncryption.updateMasterKey(newKey);
+    }
     return null;
   }
 
@@ -671,7 +679,10 @@ class SyncService {
     if (!file.existsSync()) return;
 
     final ref = _storage.ref(photoStoragePath(uid, photo.pieceId, photoId));
-    await ref.putFile(file, SettableMetadata(contentType: 'image/jpeg'));
+    // Decrypt in memory so Cloud Storage receives standard JPEG bytes while
+    // local files stay encrypted at rest.
+    final plainBytes = await _photoEncryption.readPhotoBytes(file);
+    await ref.putData(plainBytes, SettableMetadata(contentType: 'image/jpeg'));
     if (await _db.photosDao.getPhotoById(photoId) == null) {
       await _cleanupOrphanUploadedPhoto(ref);
       return;
@@ -1722,7 +1733,7 @@ class SyncService {
 
     for (final photo in allPhotos) {
       final mainFile = paths.resolveMainFile(photo);
-      if (mainFile.existsSync()) {
+      if (mainFile.existsSync() && _photoEncryption.canReadFileSync(mainFile)) {
         await _repairPresentLocalPhoto(photo, mainFile, paths);
       } else {
         missingLocal.add(photo);
@@ -1794,9 +1805,10 @@ class SyncService {
     final relThumb = PhotoPaths.relativeThumbnailPath(photo.pieceId, photo.id);
 
     var createdThumb = false;
-    if (!thumbFile.existsSync()) {
+    if (!thumbFile.existsSync() ||
+        !_photoEncryption.canReadFileSync(thumbFile)) {
       try {
-        final mainBytes = await mainFile.readAsBytes();
+        final mainBytes = await _photoEncryption.readPhotoBytes(mainFile);
         final thumbBytes = await _compress(
           mainBytes,
           minWidth: 300,
@@ -1805,7 +1817,10 @@ class SyncService {
         );
         if (thumbBytes.isNotEmpty) {
           if (await _db.photosDao.getPhotoById(photo.id) == null) return;
-          await _writeFileAtomically(thumbFile, thumbBytes);
+          await _writeFileAtomically(
+            thumbFile,
+            _photoEncryption.encrypt(thumbBytes),
+          );
           createdThumb = true;
         }
       } catch (e, st) {
@@ -1942,7 +1957,7 @@ class SyncService {
     final relThumb = PhotoPaths.relativeThumbnailPath(photo.pieceId, photo.id);
 
     try {
-      await _writeFileAtomically(mainFile, data);
+      await _writeFileAtomically(mainFile, _photoEncryption.encrypt(data));
       debugPrint(
         'SyncService: downloaded photo ${photo.id} (${data.length} bytes)',
       );
@@ -1970,7 +1985,10 @@ class SyncService {
         quality: 60,
       );
       if (thumbBytes.isNotEmpty) {
-        await _writeFileAtomically(thumbFile, thumbBytes);
+        await _writeFileAtomically(
+          thumbFile,
+          _photoEncryption.encrypt(thumbBytes),
+        );
         storedThumbPath = relThumb;
       }
     } catch (e, st) {

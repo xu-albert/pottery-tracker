@@ -9,6 +9,7 @@ import '../providers/auth_provider.dart' show AuthNotifier;
 import '../providers/sync_provider.dart' show SyncNotifier;
 import '../services/encryption_key_service.dart';
 import '../services/orphan_photo_sweeper.dart';
+import '../services/photo_encryption_service.dart';
 import '../services/sync_queue.dart';
 import '../services/sync_service.dart';
 import '../services/telemetry_service.dart';
@@ -137,6 +138,11 @@ class LocalDatabaseBootstrap {
   final TransferKeyBackup _transferBackup;
   final Future<AppDatabase> Function(File file, String key) _openEncrypted;
   final TelemetryService _telemetry;
+  String? _activeKey;
+
+  /// The database key that opened the active [AppDatabase], used to derive the
+  /// at-rest photo encryption key without a second keychain read.
+  String? get activeKey => _activeKey;
 
   File get databaseFile =>
       File(p.join(_documentsDir.path, AppDatabase.fileName));
@@ -238,6 +244,7 @@ class LocalDatabaseBootstrap {
       if (isNotADatabase(e)) throw const _NotADatabaseException();
       rethrow;
     }
+    _activeKey = key;
     return db;
   }
 
@@ -295,6 +302,7 @@ class LocalDatabaseBootstrap {
     // Whatever passphrase wrapped the old key unlocks nothing now.
     await _transferBackup.delete();
 
+    var keptPlaintextPhotos = false;
     if (deletePhotoFiles) {
       final photosDir = Directory(p.join(_documentsDir.path, 'photos'));
       if (photosDir.existsSync()) await photosDir.delete(recursive: true);
@@ -315,14 +323,20 @@ class LocalDatabaseBootstrap {
           }
         }
       }
+    } else {
+      // Encrypted photos restored from another device cannot be decrypted under
+      // the new key, so remove them now so sign-in re-downloads fresh copies
+      // from Cloud Storage. Legacy plaintext photos from pre-encryption backups
+      // remain readable and can still be reused.
+      keptPlaintextPhotos = await _deleteEncryptedPhotoFiles();
     }
 
     await _clearOwedWipe();
 
-    // When photo files were intentionally kept for a cloud re-pull, defer the
-    // startup orphan sweep until a pull populates SQLite so those kept files
-    // are reused rather than deleted on the empty database.
-    if (deletePhotoFiles) {
+    // When legacy plaintext photo files were kept for a cloud re-pull, defer
+    // the startup orphan sweep until a pull populates SQLite so those kept
+    // files are reused rather than deleted on the empty database.
+    if (deletePhotoFiles || !keptPlaintextPhotos) {
       await _prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
     } else {
       await _prefs.setBool(OrphanPhotoSweeper.deferSweepUntilSyncKey, true);
@@ -346,6 +360,30 @@ class LocalDatabaseBootstrap {
 
     final key = await _keys.readKey() ?? await _keys.createKey();
     return _openAndProbe(key);
+  }
+
+  /// Removes `PTE1`-encrypted photo files under `Documents/photos/` (and any
+  /// piece directories that become empty), returning true if any legacy
+  /// plaintext photo files remain on disk to be reused by a cloud re-pull.
+  Future<bool> _deleteEncryptedPhotoFiles() async {
+    final photosDir = Directory(p.join(_documentsDir.path, 'photos'));
+    if (!photosDir.existsSync()) return false;
+    var keptPlaintext = false;
+    for (final entry in photosDir.listSync(followLinks: false)) {
+      if (entry is! Directory) continue;
+      for (final child in entry.listSync(followLinks: false)) {
+        if (child is! File) continue;
+        if (PhotoEncryptionService.isEncryptedFileSync(child)) {
+          await child.delete();
+        } else {
+          keptPlaintext = true;
+        }
+      }
+      if (entry.listSync(followLinks: false).isEmpty) {
+        await entry.delete();
+      }
+    }
+    return keptPlaintext;
   }
 }
 

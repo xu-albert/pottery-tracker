@@ -13,6 +13,7 @@ import '../services/telemetry_service.dart';
 import 'auth_provider.dart';
 import 'database_provider.dart';
 import 'orphan_photo_sweeper_provider.dart';
+import 'photo_encryption_provider.dart';
 import 'photo_paths_provider.dart';
 import 'telemetry_provider.dart';
 import 'transfer_provider.dart';
@@ -1756,6 +1757,7 @@ final Provider<SyncService> syncServiceProvider = Provider<SyncService>((ref) {
     photoPaths: ref.watch(photoPathsProvider),
     telemetry: ref.watch(telemetryServiceProvider),
     orphanSweeper: ref.watch(orphanPhotoSweeperProvider),
+    photoEncryption: ref.watch(photoEncryptionProvider),
   );
 });
 

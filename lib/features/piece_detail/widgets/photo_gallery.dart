@@ -6,7 +6,9 @@ import '../../../core/constants/app_colors.dart';
 import '../../../database/database.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../providers/analytics_provider.dart';
+import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
+import '../../../widgets/encrypted_file_image.dart';
 import 'photo_fullscreen.dart';
 
 class PhotoGallery extends ConsumerWidget {
@@ -28,6 +30,7 @@ class PhotoGallery extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final photoPaths = ref.watch(photoPathsProvider);
+    final photoEncryption = ref.watch(photoEncryptionProvider);
     return Padding(
       padding: padding,
       child: GridView.builder(
@@ -86,9 +89,12 @@ class PhotoGallery extends ConsumerWidget {
                 fit: StackFit.expand,
                 children: [
                   displayFile.existsSync()
-                      ? Image.file(
-                          displayFile,
+                      ? Image(
                           key: ValueKey(displayFile.path),
+                          image: encryptedFileImageProvider(
+                            displayFile,
+                            encryption: photoEncryption,
+                          ),
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => const Center(
                             child: Icon(Icons.broken_image, size: 32),

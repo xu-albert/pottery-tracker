@@ -14,6 +14,7 @@ import 'package:pottery_tracker/providers/materials_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/providers/photos_provider.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
+import 'package:pottery_tracker/widgets/encrypted_file_image.dart';
 
 import '../../../helpers/fixtures.dart';
 import '../../../helpers/test_helpers.dart';
@@ -23,9 +24,10 @@ final _pngBytes = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
 );
 
-FileImage _unwrapFileImage(ImageProvider provider) => switch (provider) {
-  ResizeImage(:final imageProvider) => imageProvider as FileImage,
-  final FileImage fileImage => fileImage,
+File _unwrapImageFile(ImageProvider provider) => switch (provider) {
+  ResizeImage(:final imageProvider) => _unwrapImageFile(imageProvider),
+  final EncryptedFileImage encryptedImage => encryptedImage.file,
+  final FileImage fileImage => fileImage.file,
   _ => throw StateError('Unexpected ImageProvider: ${provider.runtimeType}'),
 };
 
@@ -82,7 +84,7 @@ void main() {
         );
 
         final image = tester.widget<Image>(find.byType(Image));
-        expect(_unwrapFileImage(image.image).file.path, thumb.path);
+        expect(_unwrapImageFile(image.image).path, thumb.path);
         expect(find.byIcon(Icons.image_outlined), findsNothing);
       },
     );
@@ -119,7 +121,7 @@ void main() {
         );
 
         final image = tester.widget<Image>(find.byType(Image));
-        expect(_unwrapFileImage(image.image).file.path, main.path);
+        expect(_unwrapImageFile(image.image).path, main.path);
         expect(find.byIcon(Icons.image_outlined), findsNothing);
       },
     );
@@ -153,7 +155,7 @@ void main() {
         );
 
         final image = tester.widget<Image>(find.byType(Image));
-        expect((image.image as FileImage).file.path, main.path);
+        expect(_unwrapImageFile(image.image).path, main.path);
         expect(find.byIcon(Icons.broken_image), findsNothing);
       },
     );
@@ -178,7 +180,7 @@ void main() {
         );
 
         final image = tester.widget<Image>(find.byType(Image));
-        expect((image.image as FileImage).file.path, thumb.path);
+        expect(_unwrapImageFile(image.image).path, thumb.path);
         expect(find.byIcon(Icons.broken_image), findsNothing);
       },
     );

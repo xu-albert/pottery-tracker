@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../database/daos/pieces_dao.dart';
+import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
+import '../../../widgets/encrypted_file_image.dart';
 
 class ArchiveThumbnail extends ConsumerWidget {
   final PieceWithCover piece;
@@ -15,6 +17,7 @@ class ArchiveThumbnail extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final title = piece.piece.title ?? 'Untitled Piece';
     final photoPaths = ref.watch(photoPathsProvider);
+    final photoEncryption = ref.watch(photoEncryptionProvider);
     final coverPhoto = piece.coverPhoto;
     final coverFile = coverPhoto != null
         ? photoPaths.resolveDisplayFile(coverPhoto)
@@ -32,11 +35,14 @@ class ArchiveThumbnail extends ConsumerWidget {
             fit: StackFit.expand,
             children: [
               coverFile != null && coverFile.existsSync()
-                  ? Image.file(
-                      coverFile,
+                  ? Image(
                       key: ValueKey(coverFile.path),
+                      image: encryptedFileImageProvider(
+                        coverFile,
+                        encryption: photoEncryption,
+                        cacheWidth: AppSizes.thumbnailSize.toInt(),
+                      ),
                       fit: BoxFit.cover,
-                      cacheWidth: AppSizes.thumbnailSize.toInt(),
                       errorBuilder: (_, _, _) => _placeholder(),
                     )
                   : _placeholder(),

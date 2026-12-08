@@ -5,7 +5,9 @@ import 'package:intl/intl.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../database/database.dart';
+import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
+import '../../../widgets/encrypted_file_image.dart';
 
 typedef PhotoReorderResult = ({List<Photo> reordered, List<String> deletedIds});
 
@@ -64,6 +66,7 @@ class _PhotoReorderScreenState extends ConsumerState<PhotoReorderScreen> {
   @override
   Widget build(BuildContext context) {
     final photoPaths = ref.watch(photoPathsProvider);
+    final photoEncryption = ref.watch(photoEncryptionProvider);
     return PopScope(
       canPop: !_hasChanges,
       onPopInvokedWithResult: (didPop, _) async {
@@ -171,9 +174,12 @@ class _PhotoReorderScreenState extends ConsumerState<PhotoReorderScreen> {
                             width: 64,
                             height: 64,
                             child: file.existsSync()
-                                ? Image.file(
-                                    file,
+                                ? Image(
                                     key: ValueKey(file.path),
+                                    image: encryptedFileImageProvider(
+                                      file,
+                                      encryption: photoEncryption,
+                                    ),
                                     fit: BoxFit.cover,
                                     errorBuilder: (_, _, _) => brokenTile(),
                                   )

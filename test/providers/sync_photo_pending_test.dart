@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
@@ -98,6 +100,17 @@ class _CountingReference implements Reference {
     _storage.putFilesHeld++;
     return _HeldUpload(
       gate.future.then<TaskSnapshot>((_) => _inner.putFile(file, metadata)),
+    );
+  }
+
+  @override
+  UploadTask putData(Uint8List data, [SettableMetadata? metadata]) {
+    _storage.uploads++;
+    final gate = _storage.putFileGate;
+    if (gate == null) return _inner.putData(data, metadata);
+    _storage.putFilesHeld++;
+    return _HeldUpload(
+      gate.future.then<TaskSnapshot>((_) => _inner.putData(data, metadata)),
     );
   }
 
