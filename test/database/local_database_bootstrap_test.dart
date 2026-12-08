@@ -597,7 +597,10 @@ void main() {
 
     test('unlockWithPassphrase exposes activeKey that decrypts restored '
         'encrypted photos from the old phone', () async {
-      await backup.write(databaseKey: _oldPhoneKey, passphrase: 'my passphrase');
+      await backup.write(
+        databaseKey: _oldPhoneKey,
+        passphrase: 'my passphrase',
+      );
       final oldEnc = PhotoEncryptionService(masterKey: _oldPhoneKey);
       final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 42]);
       final photoFile = File('${docs.path}/photos/p1/ph1.jpg')
@@ -610,7 +613,9 @@ void main() {
       opened.add(db);
 
       expect(instance.activeKey, _oldPhoneKey);
-      final restoredEnc = PhotoEncryptionService(masterKey: instance.activeKey!);
+      final restoredEnc = PhotoEncryptionService(
+        masterKey: instance.activeKey!,
+      );
       expect(await restoredEnc.readPhotoBytes(photoFile), equals(jpeg));
     });
 

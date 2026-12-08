@@ -10,11 +10,8 @@ import '../services/photo_encryption_service.dart';
 /// without ever writing decrypted bytes back to disk.
 @immutable
 class EncryptedFileImage extends ImageProvider<EncryptedFileImage> {
-  EncryptedFileImage(
-    this.file, {
-    required this.encryption,
-    this.scale = 1.0,
-  }) : _keyFingerprint = encryption.keyFingerprint;
+  EncryptedFileImage(this.file, {required this.encryption, this.scale = 1.0})
+    : _keyFingerprint = encryption.keyFingerprint;
 
   final File file;
   final PhotoEncryptionService encryption;

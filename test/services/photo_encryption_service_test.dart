@@ -173,7 +173,10 @@ void main() {
       );
 
       final afterBytes = service.encrypt(Uint8List.fromList([5, 6, 7, 8]));
-      expect(service.decrypt(afterBytes), equals(Uint8List.fromList([5, 6, 7, 8])));
+      expect(
+        service.decrypt(afterBytes),
+        equals(Uint8List.fromList([5, 6, 7, 8])),
+      );
     });
 
     test('decryptIfEncrypted passes legacy plaintext through and rejects '
@@ -274,23 +277,25 @@ void main() {
       expect(second.failed, 0);
     });
 
-    test('migratePlaintextPhotos aborts immediately when shouldAbort is true',
-        () async {
-      final service = PhotoEncryptionService(masterKey: masterKey);
-      final pieceDir = Directory(p.join(tempDir.path, 'photos', 'piece-1'))
-        ..createSync(recursive: true);
-      final plainBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2]);
-      final file = File(p.join(pieceDir.path, 'p1.jpg'))
-        ..writeAsBytesSync(plainBytes);
+    test(
+      'migratePlaintextPhotos aborts immediately when shouldAbort is true',
+      () async {
+        final service = PhotoEncryptionService(masterKey: masterKey);
+        final pieceDir = Directory(p.join(tempDir.path, 'photos', 'piece-1'))
+          ..createSync(recursive: true);
+        final plainBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2]);
+        final file = File(p.join(pieceDir.path, 'p1.jpg'))
+          ..writeAsBytesSync(plainBytes);
 
-      final result = await service.migratePlaintextPhotos(
-        documentsDir: tempDir,
-        shouldAbort: () => true,
-      );
-      expect(result.aborted, isTrue);
-      expect(result.encrypted, 0);
-      expect(PhotoEncryptionService.isEncryptedFileSync(file), isFalse);
-      expect(file.readAsBytesSync(), equals(plainBytes));
-    });
+        final result = await service.migratePlaintextPhotos(
+          documentsDir: tempDir,
+          shouldAbort: () => true,
+        );
+        expect(result.aborted, isTrue);
+        expect(result.encrypted, 0);
+        expect(PhotoEncryptionService.isEncryptedFileSync(file), isFalse);
+        expect(file.readAsBytesSync(), equals(plainBytes));
+      },
+    );
   });
 }

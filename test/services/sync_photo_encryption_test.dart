@@ -79,18 +79,16 @@ void main() {
   }) async {
     final now = DateTime.utc(2026, 8, 18);
     await db.piecesDao.insertPiece(
-      PiecesCompanion.insert(
-        id: pieceId,
-        createdAt: now,
-        updatedAt: now,
-      ),
+      PiecesCompanion.insert(id: pieceId, createdAt: now, updatedAt: now),
     );
     await db.photosDao.insertPhoto(
       PhotosCompanion.insert(
         id: photoId,
         pieceId: pieceId,
         localPath: PhotoPaths.relativeMainPath(pieceId, photoId),
-        thumbnailPath: Value(PhotoPaths.relativeThumbnailPath(pieceId, photoId)),
+        thumbnailPath: Value(
+          PhotoPaths.relativeThumbnailPath(pieceId, photoId),
+        ),
         dateTaken: now,
         createdAt: now,
         cloudUrl: Value(cloudUrl),
@@ -141,8 +139,13 @@ void main() {
       storage,
       photoPaths: photoPaths,
       photoEncryption: photoEncryption,
-      compress: (_, {int quality = 60, int minWidth = 300, int minHeight = 300}) async =>
-          sampleThumb,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => sampleThumb,
     );
 
     await sync.pullChangedSince(uid);
@@ -154,7 +157,10 @@ void main() {
     expect(PhotoEncryptionService.isEncryptedFileSync(mainFile), isTrue);
     expect(PhotoEncryptionService.isEncryptedFileSync(thumbFile), isTrue);
     expect(await photoEncryption.readPhotoBytes(mainFile), equals(sampleJpeg));
-    expect(await photoEncryption.readPhotoBytes(thumbFile), equals(sampleThumb));
+    expect(
+      await photoEncryption.readPhotoBytes(thumbFile),
+      equals(sampleThumb),
+    );
   });
 
   test('downloadMissingPhotos re-downloads a local photo encrypted with a '
@@ -178,8 +184,13 @@ void main() {
       storage,
       photoPaths: photoPaths,
       photoEncryption: photoEncryption,
-      compress: (_, {int quality = 60, int minWidth = 300, int minHeight = 300}) async =>
-          sampleThumb,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => sampleThumb,
     );
 
     await sync.pullChangedSince(uid);
@@ -207,10 +218,16 @@ void main() {
       storage,
       photoPaths: photoPaths,
       photoEncryption: photoEncryption,
-      compress: (input, {int quality = 60, int minWidth = 300, int minHeight = 300}) async {
-        bytesPassedToCompress = input;
-        return sampleThumb;
-      },
+      compress:
+          (
+            input, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async {
+            bytesPassedToCompress = input;
+            return sampleThumb;
+          },
     );
 
     await sync.pullChangedSince(uid);
@@ -220,71 +237,86 @@ void main() {
     final thumbFile = photoPaths.thumbnailFile('piece-1', 'photo-1');
     expect(thumbFile.existsSync(), isTrue);
     expect(PhotoEncryptionService.isEncryptedFileSync(thumbFile), isTrue);
-    expect(await photoEncryption.readPhotoBytes(thumbFile), equals(sampleThumb));
+    expect(
+      await photoEncryption.readPhotoBytes(thumbFile),
+      equals(sampleThumb),
+    );
   });
 
-  test('ImageService encrypts both main and thumbnail bytes before writing',
-      () async {
-    final written = <String, Uint8List>{};
-    final imageService = ImageService(
-      compress: (input, {int quality = 75, int minWidth = 1500, int minHeight = 1500}) async {
-        return minWidth <= 300 ? sampleThumb : sampleJpeg;
-      },
-      writeFile: (path, bytes) async {
-        written[path] = bytes;
-      },
-      encryption: photoEncryption,
-    );
+  test(
+    'ImageService encrypts both main and thumbnail bytes before writing',
+    () async {
+      final written = <String, Uint8List>{};
+      final imageService = ImageService(
+        compress:
+            (
+              input, {
+              int quality = 75,
+              int minWidth = 1500,
+              int minHeight = 1500,
+            }) async {
+              return minWidth <= 300 ? sampleThumb : sampleJpeg;
+            },
+        writeFile: (path, bytes) async {
+          written[path] = bytes;
+        },
+        encryption: photoEncryption,
+      );
 
-    final result = await imageService.processImage(
-      bytes: sampleJpeg,
-      pieceId: 'piece-1',
-    );
+      final result = await imageService.processImage(
+        bytes: sampleJpeg,
+        pieceId: 'piece-1',
+      );
 
-    expect(written.length, 2);
-    final mainEntry = written.entries.firstWhere(
-      (e) => e.key.endsWith('${result.photoId}.jpg'),
-    );
-    final thumbEntry = written.entries.firstWhere(
-      (e) => e.key.endsWith('${result.photoId}_thumb.jpg'),
-    );
+      expect(written.length, 2);
+      final mainEntry = written.entries.firstWhere(
+        (e) => e.key.endsWith('${result.photoId}.jpg'),
+      );
+      final thumbEntry = written.entries.firstWhere(
+        (e) => e.key.endsWith('${result.photoId}_thumb.jpg'),
+      );
 
-    expect(PhotoEncryptionService.isEncryptedBytes(mainEntry.value), isTrue);
-    expect(PhotoEncryptionService.isEncryptedBytes(thumbEntry.value), isTrue);
-    expect(photoEncryption.decrypt(mainEntry.value), equals(sampleJpeg));
-    expect(photoEncryption.decrypt(thumbEntry.value), equals(sampleThumb));
-  });
+      expect(PhotoEncryptionService.isEncryptedBytes(mainEntry.value), isTrue);
+      expect(PhotoEncryptionService.isEncryptedBytes(thumbEntry.value), isTrue);
+      expect(photoEncryption.decrypt(mainEntry.value), equals(sampleJpeg));
+      expect(photoEncryption.decrypt(thumbEntry.value), equals(sampleThumb));
+    },
+  );
 
-  test('deleteLocalData rotates photo encryption key alongside DB key',
-      () async {
-    // Fake in-memory EncryptionKeyService key rotation test via SyncService.
-    final fakeKeys = _InMemoryKeyService(masterKey);
-    final beforeFingerprint = photoEncryption.keyFingerprint;
+  test(
+    'deleteLocalData rotates photo encryption key alongside DB key',
+    () async {
+      // Fake in-memory EncryptionKeyService key rotation test via SyncService.
+      final fakeKeys = _InMemoryKeyService(masterKey);
+      final beforeFingerprint = photoEncryption.keyFingerprint;
 
-    final sync = SyncService(
-      db,
-      firestore,
-      storage,
-      keys: fakeKeys,
-      photoPaths: photoPaths,
-      photoEncryption: photoEncryption,
-    );
+      final sync = SyncService(
+        db,
+        firestore,
+        storage,
+        keys: fakeKeys,
+        photoPaths: photoPaths,
+        photoEncryption: photoEncryption,
+      );
 
-    // Verify key rotation updates photoEncryption's key fingerprint.
-    try {
-      await sync.deleteLocalData();
-    } catch (_) {
-      // getApplicationDocumentsDirectory may be unavailable in pure unit test;
-      // _rotateDatabaseKey still ran before or independently.
-    }
+      // Verify key rotation updates photoEncryption's key fingerprint.
+      try {
+        await sync.deleteLocalData();
+      } catch (_) {
+        // getApplicationDocumentsDirectory may be unavailable in pure unit test;
+        // _rotateDatabaseKey still ran before or independently.
+      }
 
-    expect(fakeKeys.storedKey, isNot(equals(masterKey)));
-    expect(photoEncryption.keyFingerprint, isNot(equals(beforeFingerprint)));
-    // Newly encrypted payload matches a service initialized with the new key.
-    final rotatedReader = PhotoEncryptionService(masterKey: fakeKeys.storedKey!);
-    final payload = photoEncryption.encrypt(sampleJpeg);
-    expect(rotatedReader.decrypt(payload), equals(sampleJpeg));
-  });
+      expect(fakeKeys.storedKey, isNot(equals(masterKey)));
+      expect(photoEncryption.keyFingerprint, isNot(equals(beforeFingerprint)));
+      // Newly encrypted payload matches a service initialized with the new key.
+      final rotatedReader = PhotoEncryptionService(
+        masterKey: fakeKeys.storedKey!,
+      );
+      final payload = photoEncryption.encrypt(sampleJpeg);
+      expect(rotatedReader.decrypt(payload), equals(sampleJpeg));
+    },
+  );
 }
 
 class _InMemoryKeyService extends EncryptionKeyService {

@@ -72,8 +72,9 @@ void main() {
     expect(PhotoEncryptionService.isEncryptedFileSync(photoFile), isTrue);
   });
 
-  testWidgets('PhotoFullscreen falls back to broken_image icon on wrong key',
-      (tester) async {
+  testWidgets('PhotoFullscreen falls back to broken_image icon on wrong key', (
+    tester,
+  ) async {
     final writer = PhotoEncryptionService(masterKey: masterKey);
     final wrongReader = PhotoEncryptionService(masterKey: otherKey);
     final photoFile = File(p.join(tempDir.path, 'full.jpg'))
