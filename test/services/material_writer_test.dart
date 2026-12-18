@@ -1,11 +1,14 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/services/material_writer.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_trigger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../helpers/mock_providers.dart';
 
 /// The one boundary that decides whether a material write is owed to the
 /// backup. Picking an existing material returns the row untouched, so queueing
@@ -282,4 +285,105 @@ void main() {
       ]);
     },
   );
+
+  group('material_created analytics', () {
+    late MockFirebaseAnalytics mockAnalytics;
+    late MaterialWriter analyticsWriter;
+
+    setUp(() {
+      mockAnalytics = MockFirebaseAnalytics();
+      when(
+        () => mockAnalytics.logEvent(
+          name: any(named: 'name'),
+          parameters: any(named: 'parameters'),
+        ),
+      ).thenAnswer((_) async {});
+      analyticsWriter = MaterialWriter(
+        db.materialsDao,
+        SyncTrigger(queue),
+        analytics: mockAnalytics,
+      );
+    });
+
+    test(
+      'logs material_created once for each newly created clay, glaze, and tag',
+      () async {
+        await analyticsWriter.clay('Stoneware');
+        await analyticsWriter.glaze('Celadon');
+        await analyticsWriter.tag('Gift');
+        await Future<void>.delayed(Duration.zero);
+
+        verify(
+          () => mockAnalytics.logEvent(
+            name: 'material_created',
+            parameters: {'material_type': 'clay'},
+          ),
+        ).called(1);
+        verify(
+          () => mockAnalytics.logEvent(
+            name: 'material_created',
+            parameters: {'material_type': 'glaze'},
+          ),
+        ).called(1);
+        verify(
+          () => mockAnalytics.logEvent(
+            name: 'material_created',
+            parameters: {'material_type': 'tag'},
+          ),
+        ).called(1);
+      },
+    );
+
+    test(
+      'does not log material_created when selecting or duplicating an existing material',
+      () async {
+        final clay = await analyticsWriter.clay('Stoneware');
+        final glaze = await analyticsWriter.glaze('Celadon');
+        final tag = await analyticsWriter.tag('Gift');
+        await Future<void>.delayed(Duration.zero);
+        clearInteractions(mockAnalytics);
+
+        await analyticsWriter.clay('  stoneware  ');
+        await analyticsWriter.glaze('CELADON');
+        await analyticsWriter.tag('gift');
+        await analyticsWriter.renameClay(clay.id, 'B-Mix');
+        await analyticsWriter.renameGlaze(glaze.id, 'Shino');
+        await analyticsWriter.renameTag(tag.id, 'Gifted');
+        await analyticsWriter.updateTagColor(tag.id, '#FF0000');
+        await analyticsWriter.deleteClay(clay.id);
+        await analyticsWriter.deleteGlaze(glaze.id);
+        await analyticsWriter.deleteTag(tag.id);
+        await Future<void>.delayed(Duration.zero);
+
+        verifyNever(
+          () => mockAnalytics.logEvent(
+            name: any(named: 'name'),
+            parameters: any(named: 'parameters'),
+          ),
+        );
+      },
+    );
+
+    test(
+      'swallows analytics failures without blocking local writes or sync enqueue',
+      () async {
+        when(
+          () => mockAnalytics.logEvent(
+            name: any(named: 'name'),
+            parameters: any(named: 'parameters'),
+          ),
+        ).thenAnswer(
+          (_) => Future<void>.error(StateError('analytics offline')),
+        );
+
+        final clay = await analyticsWriter.clay('Porcelain');
+        await Future<void>.delayed(Duration.zero);
+
+        expect(clay.name, 'Porcelain');
+        expect(await queue.getAll(), [
+          SyncQueueEntry(operation: SyncOperation.pushClay, entityId: clay.id),
+        ]);
+      },
+    );
+  });
 }

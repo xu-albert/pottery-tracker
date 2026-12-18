@@ -431,10 +431,152 @@ void main() {
             .doc('users/user-1/diagnostics/photo_health')
             .get();
         expect(doc.data()!['trigger'], 'post_sync');
-        expect(doc.data()!['repairedCount'], 0);
+        expect(doc.data()!['repairedCount'], 2);
         expect(doc.data()!['missingUnrecoverable'], 1);
         expect(customKeys['photos_missing_unrecoverable_count'], 1);
         expect(customKeys['photos_all_visible'], isFalse);
+      },
+    );
+
+    test(
+      'preserves startup repairedCount in Firestore across post_sync even after '
+      'an offline startup write failure and isolates counts per uid',
+      () async {
+        await seedPiece('p1');
+        await seedPhoto(
+          id: 'ph-ok',
+          pieceId: 'p1',
+          localPath: PhotoPaths.relativeMainPath('p1', 'ph-ok'),
+          createFile: true,
+        );
+
+        final firestore = FakeFirebaseFirestore();
+        final analyticsEvents = <Map<String, Object>>[];
+        final service = PhotoHealthService(
+          isFirebaseReady: () => true,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, params) => analyticsEvents.add(params),
+          firestore: firestore,
+          packageInfoLoader: () async => fakePackageInfo(),
+          platformResolver: () => 'ios',
+        );
+
+        // Simulate startup running while Firebase was unavailable or write was
+        // lost, by calling reportSnapshot via an offline-flagged startup first.
+        var ready = false;
+        final offlineThenOnline = PhotoHealthService(
+          isFirebaseReady: () => ready,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, params) => analyticsEvents.add(params),
+          firestore: firestore,
+          packageInfoLoader: () async => fakePackageInfo(),
+          platformResolver: () => 'ios',
+        );
+
+        await offlineThenOnline.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.startup,
+          repairedCount: 5,
+          uid: 'user-a',
+        );
+        expect(
+          (await firestore.doc('users/user-a/diagnostics/photo_health').get())
+              .exists,
+          isFalse,
+        );
+
+        ready = true;
+        await offlineThenOnline.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.postSync,
+          repairedCount: 0,
+          uid: 'user-a',
+        );
+
+        final userADoc = await firestore
+            .doc('users/user-a/diagnostics/photo_health')
+            .get();
+        expect(userADoc.data()!['trigger'], 'post_sync');
+        expect(userADoc.data()!['repairedCount'], 5);
+        expect(analyticsEvents.last['trigger'], 'post_sync');
+        expect(analyticsEvents.last['repaired_count'], 0);
+
+        // A different account's post_sync must never inherit user-a's count.
+        await offlineThenOnline.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.postSync,
+          repairedCount: 0,
+          uid: 'user-b',
+        );
+        final userBDoc = await firestore
+            .doc('users/user-b/diagnostics/photo_health')
+            .get();
+        expect(userBDoc.data()!['trigger'], 'post_sync');
+        expect(userBDoc.data()!.containsKey('repairedCount'), isFalse);
+
+        // Fresh service instance merging post_sync onto an existing doc must
+        // preserve the stored startup repairedCount rather than overwriting it.
+        await firestore.doc('users/user-c/diagnostics/photo_health').set({
+          'trigger': 'startup',
+          'repairedCount': 7,
+          'totalPhotos': 1,
+        });
+        await service.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.postSync,
+          repairedCount: 0,
+          uid: 'user-c',
+        );
+        final userCDoc = await firestore
+            .doc('users/user-c/diagnostics/photo_health')
+            .get();
+        expect(userCDoc.data()!['trigger'], 'post_sync');
+        expect(userCDoc.data()!['repairedCount'], 7);
+      },
+    );
+
+    test(
+      'resets Firestore repairedCount to 0 on a subsequent startup with no repairs',
+      () async {
+        final firestore = FakeFirebaseFirestore();
+        await firestore.doc('users/user-1/diagnostics/photo_health').set({
+          'trigger': 'post_sync',
+          'repairedCount': 4,
+        });
+
+        final service = PhotoHealthService(
+          isFirebaseReady: () => true,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, _) {},
+          firestore: firestore,
+          packageInfoLoader: () async => fakePackageInfo(),
+          platformResolver: () => 'ios',
+        );
+
+        await service.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.startup,
+          repairedCount: 0,
+          uid: 'user-1',
+        );
+        await service.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.postSync,
+          repairedCount: 0,
+          uid: 'user-1',
+        );
+
+        final doc = await firestore
+            .doc('users/user-1/diagnostics/photo_health')
+            .get();
+        expect(doc.data()!['trigger'], 'post_sync');
+        expect(doc.data()!['repairedCount'], 0);
       },
     );
 

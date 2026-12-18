@@ -25,6 +25,7 @@ class MetadataForm extends StatefulWidget {
   final Future<void> Function(List<String> glazeOptionIds) onUpdateGlazes;
   final Future<void> Function(List<String> tagOptionIds) onUpdateTags;
   final SyncTrigger syncTrigger;
+  final MaterialWriter? materialWriter;
 
   const MetadataForm({
     super.key,
@@ -36,6 +37,7 @@ class MetadataForm extends StatefulWidget {
     required this.onUpdateGlazes,
     required this.onUpdateTags,
     required this.syncTrigger,
+    this.materialWriter,
   });
 
   @override
@@ -49,6 +51,7 @@ class MetadataFormState extends State<MetadataForm> {
   List<TagOption> _recentTags = [];
 
   MaterialWriter get _materials =>
+      widget.materialWriter ??
       MaterialWriter(widget.materialsDao, widget.syncTrigger);
 
   @override

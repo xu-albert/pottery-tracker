@@ -3,21 +3,35 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:pottery_tracker/database/daos/pieces_dao.dart';
+import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/features/auth/screens/device_locked_screen.dart';
 import 'package:pottery_tracker/features/auth/screens/sign_in_screen.dart';
 import 'package:pottery_tracker/features/shell/screens/shell_screen.dart';
 import 'package:pottery_tracker/features/shell/screens/starting_screen.dart';
 import 'package:pottery_tracker/l10n/app_localizations.dart';
+import 'package:pottery_tracker/providers/analytics_provider.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
+import 'package:pottery_tracker/providers/database_provider.dart';
+import 'package:pottery_tracker/providers/materials_provider.dart';
+import 'package:pottery_tracker/providers/photo_encryption_provider.dart';
+import 'package:pottery_tracker/providers/photo_paths_provider.dart';
+import 'package:pottery_tracker/providers/photos_provider.dart';
+import 'package:pottery_tracker/providers/pieces_provider.dart';
 import 'package:pottery_tracker/providers/splash_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/router/app_router.dart';
 import 'package:pottery_tracker/services/auth_service.dart';
+import 'package:pottery_tracker/services/photo_encryption_service.dart';
+import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
+import 'package:pottery_tracker/services/sync_trigger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/firebase_mocks.dart';
+import '../helpers/mock_providers.dart';
 
 /// An [AuthNotifier] whose state the test drives, standing in for the moment
 /// `_init` finishes resolving.
@@ -953,5 +967,298 @@ void main() {
             'device, and skipping would open it',
       );
     });
+  });
+
+  group('screen and tab analytics tracking', () {
+    /// Captures every `logScreenView` call in order on a [MockFirebaseAnalytics].
+    (MockFirebaseAnalytics, List<String>) recordingAnalytics() {
+      final analytics = MockFirebaseAnalytics();
+      final screens = <String>[];
+      when(
+        () => analytics.logScreenView(
+          screenClass: any(named: 'screenClass'),
+          screenName: any(named: 'screenName'),
+          parameters: any(named: 'parameters'),
+          callOptions: any(named: 'callOptions'),
+        ),
+      ).thenAnswer((inv) async {
+        final name = inv.namedArguments[#screenName] as String?;
+        if (name != null) screens.add(name);
+      });
+      return (analytics, screens);
+    }
+
+    ProviderContainer shellContainer({
+      required MockFirebaseAnalytics analytics,
+      required AuthNotifier authNotifier,
+    }) {
+      final mockPiecesDao = MockPiecesDao();
+      final mockMaterialsDao = MockMaterialsDao();
+      final queue = SyncQueue();
+      final now = DateTime(2026, 12, 18, 12, 0);
+      when(() => mockPiecesDao.getPieceById(any())).thenAnswer(
+        (inv) async => Piece(
+          id: inv.positionalArguments.first as String,
+          title: 'Vase',
+          stage: null,
+          clayType: null,
+          glazes: null,
+          tags: null,
+          notes: null,
+          isArchived: false,
+          coverPhotoId: null,
+          displayDate: null,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      when(
+        () => mockMaterialsDao.getRecentClayNames(limit: any(named: 'limit')),
+      ).thenAnswer((_) async => const <String>[]);
+      when(
+        () => mockMaterialsDao.getRecentGlazeIds(limit: any(named: 'limit')),
+      ).thenAnswer((_) async => const <String>[]);
+      when(
+        () => mockMaterialsDao.getRecentTagIds(limit: any(named: 'limit')),
+      ).thenAnswer((_) async => const <String>[]);
+      when(
+        () => mockMaterialsDao.getAllGlazes(),
+      ).thenAnswer((_) async => const <GlazeOption>[]);
+      when(
+        () => mockMaterialsDao.getAllTags(),
+      ).thenAnswer((_) async => const <TagOption>[]);
+
+      return ProviderContainer(
+        overrides: [
+          analyticsProvider.overrideWithValue(analytics),
+          authProvider.overrideWith((_) => authNotifier),
+          authServiceProvider.overrideWithValue(_StubAuthService()),
+          deviceLockedProvider.overrideWithValue(false),
+          deviceStampedProvider.overrideWithValue(false),
+          syncQueueProvider.overrideWithValue(queue),
+          syncTriggerProvider.overrideWithValue(SyncTrigger(queue)),
+          syncServiceProvider.overrideWithValue(
+            _StubSyncService(owner: null, contested: false),
+          ),
+          filteredPiecesProvider.overrideWith(
+            (_) => Stream.value(const <PieceWithCover>[]),
+          ),
+          allClaysProvider.overrideWith(
+            (_) => Stream.value(const <ClayOption>[]),
+          ),
+          piecesDaoProvider.overrideWithValue(mockPiecesDao),
+          materialsDaoProvider.overrideWithValue(mockMaterialsDao),
+          photosForPieceProvider.overrideWith(
+            (_, _) => Stream.value(const <Photo>[]),
+          ),
+          glazesForPieceProvider.overrideWith(
+            (_, _) => Stream.value(const <GlazeOption>[]),
+          ),
+          tagsForPieceProvider.overrideWith(
+            (_, _) => Stream.value(const <TagOption>[]),
+          ),
+          photoPathsProvider.overrideWithValue(PhotoPaths('/tmp')),
+          photoEncryptionProvider.overrideWithValue(
+            PhotoEncryptionService.passthrough(),
+          ),
+        ],
+      );
+    }
+
+    testWidgets(
+      'logs _appEntry custom-transition routes with non-null route names',
+      (tester) async {
+        for (final scenario in [
+          (
+            status: AuthStatus.unknown,
+            locked: false,
+            stamped: true,
+            expected: '/starting',
+          ),
+          (
+            status: AuthStatus.authenticated,
+            locked: true,
+            stamped: true,
+            expected: '/device-locked',
+          ),
+          (
+            status: AuthStatus.unauthenticated,
+            locked: false,
+            stamped: false,
+            expected: '/sign-in',
+          ),
+        ]) {
+          final (analytics, screens) = recordingAnalytics();
+          final container = ProviderContainer(
+            overrides: [
+              analyticsProvider.overrideWithValue(analytics),
+              authProvider.overrideWith(
+                (_) =>
+                    AuthNotifier.withState(AuthState(status: scenario.status)),
+              ),
+              deviceLockedProvider.overrideWithValue(scenario.locked),
+              deviceStampedProvider.overrideWithValue(scenario.stamped),
+            ],
+          );
+          addTearDown(container.dispose);
+
+          await _pumpRouter(tester, container);
+          await tester.pumpAndSettle();
+
+          expect(
+            screens,
+            [scenario.expected],
+            reason:
+                'CustomTransitionPage must carry RouteSettings.name for '
+                '${scenario.expected}',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'tracks initial shell tab, repeated IndexedStack tab switches, root '
+      'pushes/pops back to active tab, parameterized /piece/:id, and go replacements',
+      (tester) async {
+        final (analytics, screens) = recordingAnalytics();
+        final auth = _TestAuthNotifier(
+          const AuthState(status: AuthStatus.authenticated),
+        );
+        final container = shellContainer(
+          analytics: analytics,
+          authNotifier: auth,
+        );
+        addTearDown(container.dispose);
+
+        await _pumpWatchedRouter(tester, container);
+        await tester.pumpAndSettle();
+        expect(screens, ['/']);
+
+        // First switch to Settings tab (mounts branch 1 navigator).
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(screens, ['/', '/settings']);
+
+        // Switch back to Home tab (branch 0 is already mounted in IndexedStack).
+        await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        expect(screens, ['/', '/settings', '/']);
+
+        // Switch back to Settings tab again (branch 1 already mounted).
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(screens, ['/', '/settings', '/', '/settings']);
+
+        // Tapping the already-active Settings tab logs no duplicate.
+        await tester.tap(find.text('Settings').last);
+        await tester.pumpAndSettle();
+        expect(screens, ['/', '/settings', '/', '/settings']);
+
+        // Push a root route from Settings and pop back to Settings.
+        final router = container.read(routerProvider);
+        router.push('/settings/clays');
+        await tester.pumpAndSettle();
+        expect(screens.last, '/settings/clays');
+
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(screens.last, '/settings');
+
+        // Push Feedback from Settings and pop back to Settings.
+        router.push('/feedback');
+        await tester.pumpAndSettle();
+        expect(screens.last, '/feedback');
+
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(screens.last, '/settings');
+
+        // Return to Home tab, push a piece detail route (must log pattern, not UUID),
+        // then pop back to Home.
+        await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        expect(screens.last, '/');
+
+        router.push('/piece/secret-uuid-999');
+        await tester.pumpAndSettle();
+        expect(screens.last, '/piece/:id');
+        expect(screens, isNot(contains(contains('secret-uuid-999'))));
+
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(screens.last, '/');
+
+        // Push /create from Home and cancel its picker back to Home.
+        final countBeforeCreate = screens.length;
+        router.push('/create');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(screens.sublist(countBeforeCreate), ['/create', '/']);
+
+        // Push a root route over the shell, then replace the stack directly
+        // with /piece/new-uuid (must not emit a spurious '/' in between).
+        final countBeforeReplace = screens.length;
+        router.push('/feedback');
+        await tester.pumpAndSettle();
+        router.go('/piece/new-uuid-42');
+        await tester.pumpAndSettle();
+        expect(
+          screens.sublist(countBeforeReplace),
+          ['/feedback', '/piece/:id'],
+          reason:
+              'replacing [shell, /feedback] with /piece/:id must not emit a '
+              'spurious / screen view in between',
+        );
+
+        // Done button goes back to '/'.
+        router.go('/');
+        await tester.pumpAndSettle();
+        expect(screens.last, '/');
+      },
+    );
+
+    testWidgets(
+      'deduplicates screen_view when routerProvider rebuilds on the same route '
+      'and swallows analytics errors',
+      (tester) async {
+        final (analytics, screens) = recordingAnalytics();
+        final auth = _TestAuthNotifier(
+          const AuthState(status: AuthStatus.unknown),
+        );
+        final container = shellContainer(
+          analytics: analytics,
+          authNotifier: auth,
+        );
+        addTearDown(container.dispose);
+
+        await _pumpWatchedRouter(tester, container);
+        await tester.pumpAndSettle();
+        expect(screens, ['/']);
+
+        // Auth resolves while staying on '/': routerProvider rebuilds, but
+        // must not double-log '/'.
+        auth.set(const AuthState(status: AuthStatus.authenticated));
+        await tester.pumpAndSettle();
+        expect(screens, ['/']);
+
+        // Analytics throwing must not break navigation.
+        when(
+          () => analytics.logScreenView(
+            screenClass: any(named: 'screenClass'),
+            screenName: any(named: 'screenName'),
+            parameters: any(named: 'parameters'),
+            callOptions: any(named: 'callOptions'),
+          ),
+        ).thenAnswer((_) => Future<void>.error(StateError('channel failed')));
+
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(
+          container.read(routerProvider).state.matchedLocation,
+          '/settings',
+        );
+      },
+    );
   });
 }

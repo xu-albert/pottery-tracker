@@ -1,8 +1,9 @@
+import 'dart:async';
 import 'package:firebase_analytics/firebase_analytics.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../providers/analytics_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/sync_provider.dart';
 import '../features/auth/screens/device_locked_screen.dart';
@@ -33,10 +34,23 @@ const _appEntryDuration = Duration(milliseconds: 420);
 /// movement are far more legible than faint alpha on a matching background.
 const _appEntryRise = 0.012;
 
+/// Sentinel attached to the [StatefulShellRoute] container page so the root
+/// screen observer distinguishes it from unnamed imperative routes pushed over
+/// another screen (e.g. fullscreen photo viewer).
+const _shellPageMarker = Object();
+
 /// Wraps [child] in a page that fades and rises into place.
-CustomTransitionPage<T> _appEntry<T>(GoRouterState state, Widget child) {
+CustomTransitionPage<T> _appEntry<T>(
+  GoRouterState state,
+  Widget child, {
+  Object? arguments,
+}) {
   return CustomTransitionPage<T>(
     key: state.pageKey,
+    // Match GoRouter's default MaterialPage naming so NavigatorObservers receive
+    // the route pattern on custom-transition pages instead of null.
+    name: state.name ?? state.path,
+    arguments: arguments,
     transitionDuration: _appEntryDuration,
     reverseTransitionDuration: _appEntryDuration,
     child: child,
@@ -58,6 +72,138 @@ CustomTransitionPage<T> _appEntry<T>(GoRouterState state, Widget child) {
     },
   );
 }
+
+/// Coordinates Analytics screen-view logging across the root [Navigator] and
+/// [StatefulShellRoute.indexedStack] branch navigators.
+///
+/// An `IndexedStack` keeps visited branch navigators mounted, so switching back
+/// to an already-loaded tab fires no `didPush`/`didPop`, and popping a root
+/// route back onto the shell reveals the unnamed shell page rather than the
+/// active branch's page. Keeping one tracker per container across
+/// `routerProvider` rebuilds logs each route and tab change once without
+/// duplicate events.
+class _ScreenAnalyticsTracker {
+  _ScreenAnalyticsTracker(this._analytics);
+
+  final FirebaseAnalytics _analytics;
+  String? _lastLoggedScreen;
+  int _activeBranchIndex = 0;
+  bool _rootTopIsShell = false;
+  final Map<int, String> _branchTopScreens = <int, String>{};
+
+  NavigatorObserver createRootObserver() => _RootScreenObserver(this);
+
+  NavigatorObserver createBranchObserver(int branchIndex) =>
+      _BranchScreenObserver(this, branchIndex);
+
+  void onActiveBranch(int branchIndex) {
+    _activeBranchIndex = branchIndex;
+    if (_rootTopIsShell) {
+      _logActiveBranch();
+    }
+  }
+
+  void _onRootPageVisible(RouteSettings settings) {
+    if (identical(settings.arguments, _shellPageMarker)) {
+      _rootTopIsShell = true;
+      _logActiveBranch();
+      return;
+    }
+    final name = settings.name;
+    if (name == null || name.isEmpty) return;
+    _rootTopIsShell = false;
+    _logScreen(name);
+  }
+
+  void _onBranchPageVisible(int branchIndex, RouteSettings settings) {
+    final name = settings.name;
+    if (name == null || name.isEmpty) return;
+    _branchTopScreens[branchIndex] = name;
+    if (_rootTopIsShell && _activeBranchIndex == branchIndex) {
+      _logScreen(name);
+    }
+  }
+
+  void _logActiveBranch() {
+    final name = _branchTopScreens[_activeBranchIndex];
+    if (name != null) {
+      _logScreen(name);
+    }
+  }
+
+  void _logScreen(String screenName) {
+    if (screenName == _lastLoggedScreen) return;
+    _lastLoggedScreen = screenName;
+    unawaited(
+      Future<void>.sync(
+        () => _analytics.logScreenView(screenName: screenName),
+      ).catchError((_) {}),
+    );
+  }
+}
+
+class _RootScreenObserver extends NavigatorObserver {
+  _RootScreenObserver(this._tracker);
+
+  final _ScreenAnalyticsTracker _tracker;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute) {
+      _tracker._onRootPageVisible(route.settings);
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (newRoute is PageRoute) {
+      _tracker._onRootPageVisible(newRoute.settings);
+    }
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute && previousRoute is PageRoute) {
+      _tracker._onRootPageVisible(previousRoute.settings);
+    }
+  }
+}
+
+class _BranchScreenObserver extends NavigatorObserver {
+  _BranchScreenObserver(this._tracker, this._branchIndex);
+
+  final _ScreenAnalyticsTracker _tracker;
+  final int _branchIndex;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute) {
+      _tracker._onBranchPageVisible(_branchIndex, route.settings);
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (newRoute is PageRoute) {
+      _tracker._onBranchPageVisible(_branchIndex, newRoute.settings);
+    }
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute && previousRoute is PageRoute) {
+      _tracker._onBranchPageVisible(_branchIndex, previousRoute.settings);
+    }
+  }
+}
+
+final _screenAnalyticsTrackerProvider = Provider<_ScreenAnalyticsTracker?>((
+  ref,
+) {
+  final analytics = ref.watch(analyticsProvider);
+  if (analytics == null) return null;
+  return _ScreenAnalyticsTracker(analytics);
+});
 
 /// Hoisted so it survives `routerProvider` recomputing. `GoRouter` mints a
 /// fresh `GoRouter` instance (and, without this, a fresh default
@@ -87,14 +233,12 @@ final routerProvider = Provider<GoRouter>((ref) {
   // for another — only the foreign-pottery lock offers this way out at all.
   final lockExitRequested = ref.watch(lockExitRequestedProvider);
   final lockReason = ref.watch(deviceLockReasonProvider);
+  final screenTracker = ref.watch(_screenAnalyticsTrackerProvider);
 
   return GoRouter(
     navigatorKey: _rootNavigatorKey,
     initialLocation: '/',
-    observers: [
-      if (Firebase.apps.isNotEmpty)
-        FirebaseAnalyticsObserver(analytics: FirebaseAnalytics.instance),
-    ],
+    observers: [if (screenTracker != null) screenTracker.createRootObserver()],
     redirect: (context, state) {
       final loc = state.matchedLocation;
 
@@ -168,10 +312,19 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => _appEntry(state, const SignInScreen()),
       ),
       StatefulShellRoute.indexedStack(
-        pageBuilder: (context, state, navigationShell) =>
-            _appEntry(state, ShellScreen(navigationShell: navigationShell)),
+        pageBuilder: (context, state, navigationShell) {
+          screenTracker?.onActiveBranch(navigationShell.currentIndex);
+          return _appEntry(
+            state,
+            ShellScreen(navigationShell: navigationShell),
+            arguments: _shellPageMarker,
+          );
+        },
         branches: [
           StatefulShellBranch(
+            observers: [
+              if (screenTracker != null) screenTracker.createBranchObserver(0),
+            ],
             routes: [
               GoRoute(
                 path: '/',
@@ -180,6 +333,9 @@ final routerProvider = Provider<GoRouter>((ref) {
             ],
           ),
           StatefulShellBranch(
+            observers: [
+              if (screenTracker != null) screenTracker.createBranchObserver(1),
+            ],
             routes: [
               GoRoute(
                 path: '/settings',

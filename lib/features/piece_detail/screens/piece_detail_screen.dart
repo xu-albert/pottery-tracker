@@ -119,7 +119,10 @@ class _PieceDetailScreenState extends ConsumerState<PieceDetailScreen> {
       HapticFeedback.lightImpact();
       ref
           .read(analyticsProvider)
-          ?.logEvent(name: 'photo_added', parameters: {'source': source.name});
+          ?.logEvent(
+            name: 'photo_added',
+            parameters: {'source': source.name, 'count': 1},
+          );
       _loadPiece();
     } catch (e) {
       if (mounted) {
@@ -274,7 +277,7 @@ class _PieceDetailScreenState extends ConsumerState<PieceDetailScreen> {
     try {
       final imageService = ref.read(imageServiceProvider);
       final picked = await imageService.pickMultipleImages();
-      if (picked == null || !mounted) return;
+      if (picked == null || picked.isEmpty || !mounted) return;
 
       // Show progress dialog
       showDialog(
@@ -318,22 +321,21 @@ class _PieceDetailScreenState extends ConsumerState<PieceDetailScreen> {
       if (mounted) Navigator.of(context).pop();
       dialogOpen = false;
 
-      // Set last photo as cover
-      if (lastPhotoId != null) {
-        await writer.setCoverPhoto(widget.pieceId, lastPhotoId);
-      }
+      final addedCount = picked.length - failures;
+      if (addedCount > 0) {
+        if (lastPhotoId != null) {
+          await writer.setCoverPhoto(widget.pieceId, lastPhotoId);
+        }
 
-      HapticFeedback.lightImpact();
-      ref
-          .read(analyticsProvider)
-          ?.logEvent(
-            name: 'photo_added',
-            parameters: {
-              'source': 'gallery',
-              'count': picked.length - failures,
-            },
-          );
-      _loadPiece();
+        HapticFeedback.lightImpact();
+        ref
+            .read(analyticsProvider)
+            ?.logEvent(
+              name: 'photo_added',
+              parameters: {'source': 'gallery', 'count': addedCount},
+            );
+        _loadPiece();
+      }
 
       if (failures > 0 && mounted) {
         AppSnackbar.show(context, message: l10n.batchPhotoFailures(failures));
@@ -569,6 +571,7 @@ class _PieceDetailScreenState extends ConsumerState<PieceDetailScreen> {
                       piece: _piece!,
                       materialsDao: ref.read(materialsDaoProvider),
                       syncTrigger: ref.read(syncTriggerProvider),
+                      materialWriter: ref.read(materialWriterProvider),
                       selectedGlazes: selectedGlazes,
                       selectedTags: selectedTags,
                       onUpdateField: _updateField,

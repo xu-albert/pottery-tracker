@@ -5,16 +5,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/features/settings/screens/manage_clays_screen.dart';
 import 'package:pottery_tracker/features/settings/screens/manage_glazes_screen.dart';
 import 'package:pottery_tracker/features/settings/screens/manage_tags_screen.dart';
 import 'package:pottery_tracker/l10n/app_localizations.dart';
+import 'package:pottery_tracker/providers/analytics_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_trigger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../helpers/mock_providers.dart';
 
 void main() {
   late AppDatabase db;
@@ -32,23 +36,25 @@ void main() {
     await tester.runAsync(() => db.close());
   }
 
-  Widget wrap(Widget screen) => ProviderScope(
-    overrides: [
-      databaseProvider.overrideWithValue(db),
-      syncQueueProvider.overrideWithValue(queue),
-      syncTriggerProvider.overrideWithValue(SyncTrigger(queue)),
-    ],
-    child: MaterialApp(
-      localizationsDelegates: const [
-        AppLocalizations.delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      supportedLocales: const [Locale('en')],
-      home: screen,
-    ),
-  );
+  Widget wrap(Widget screen, {MockFirebaseAnalytics? analytics}) =>
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          syncQueueProvider.overrideWithValue(queue),
+          syncTriggerProvider.overrideWithValue(SyncTrigger(queue)),
+          if (analytics != null) analyticsProvider.overrideWithValue(analytics),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: const [Locale('en')],
+          home: screen,
+        ),
+      );
 
   testWidgets(
     'ManageClaysScreen rename and delete enqueue via MaterialWriter',
@@ -256,6 +262,77 @@ void main() {
           extraData: 'tags',
         ),
       ]);
+      await closeTreeAndDb(tester);
+    },
+  );
+
+  testWidgets(
+    'Manage screens log material_created only when adding new clays, glazes, and tags',
+    (tester) async {
+      final mockAnalytics = MockFirebaseAnalytics();
+      when(
+        () => mockAnalytics.logEvent(
+          name: any(named: 'name'),
+          parameters: any(named: 'parameters'),
+        ),
+      ).thenAnswer((_) async {});
+
+      Future<void> addViaDialog(String name) async {
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(CupertinoAlertDialog),
+            matching: find.byType(CupertinoTextField),
+          ),
+          name,
+        );
+        await tester.tap(find.text('Create'));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(
+        wrap(const ManageClaysScreen(), analytics: mockAnalytics),
+      );
+      await tester.pumpAndSettle();
+      await addViaDialog('Stoneware');
+      await addViaDialog('stoneware');
+      verify(
+        () => mockAnalytics.logEvent(
+          name: 'material_created',
+          parameters: {'material_type': 'clay'},
+        ),
+      ).called(1);
+
+      await tester.pumpWidget(
+        wrap(const ManageGlazesScreen(), analytics: mockAnalytics),
+      );
+      await tester.pumpAndSettle();
+      await addViaDialog('Celadon');
+      await addViaDialog('celadon');
+      verify(
+        () => mockAnalytics.logEvent(
+          name: 'material_created',
+          parameters: {'material_type': 'glaze'},
+        ),
+      ).called(1);
+
+      await tester.pumpWidget(
+        wrap(const ManageTagsScreen(), analytics: mockAnalytics),
+      );
+      await tester.pumpAndSettle();
+      await addViaDialog('Gift');
+      await addViaDialog('gift');
+      verify(
+        () => mockAnalytics.logEvent(
+          name: 'material_created',
+          parameters: {'material_type': 'tag'},
+        ),
+      ).called(1);
+
       await closeTreeAndDb(tester);
     },
   );

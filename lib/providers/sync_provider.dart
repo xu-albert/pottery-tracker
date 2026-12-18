@@ -10,8 +10,10 @@ import '../services/sync_queue.dart';
 import '../services/sync_service.dart';
 import '../services/sync_trigger.dart';
 import '../services/telemetry_service.dart';
+import 'analytics_provider.dart';
 import 'auth_provider.dart';
 import 'database_provider.dart';
+import 'materials_provider.dart';
 import 'orphan_photo_sweeper_provider.dart';
 import 'photo_encryption_provider.dart';
 import 'photo_paths_provider.dart';
@@ -2029,8 +2031,9 @@ final skipSignInAllowedProvider = Provider<bool>((ref) {
 /// separated.
 final materialWriterProvider = Provider<MaterialWriter>((ref) {
   return MaterialWriter(
-    ref.watch(databaseProvider).materialsDao,
+    ref.watch(materialsDaoProvider),
     ref.watch(syncTriggerProvider),
+    analytics: ref.watch(analyticsProvider),
   );
 });
 
@@ -2061,7 +2064,6 @@ final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
         db: db,
         photoPaths: photoPaths,
         trigger: PhotoHealthTrigger.postSync,
-        repairedCount: 0,
         uid: uid,
       );
       if (shouldStop()) return;
