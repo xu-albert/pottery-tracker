@@ -570,7 +570,6 @@ class _PieceDetailScreenState extends ConsumerState<PieceDetailScreen> {
                       key: _formKey,
                       piece: _piece!,
                       materialsDao: ref.read(materialsDaoProvider),
-                      syncTrigger: ref.read(syncTriggerProvider),
                       materialWriter: ref.read(materialWriterProvider),
                       selectedGlazes: selectedGlazes,
                       selectedTags: selectedTags,

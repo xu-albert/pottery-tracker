@@ -1215,6 +1215,30 @@ void main() {
         router.go('/');
         await tester.pumpAndSettle();
         expect(screens.last, '/');
+
+        // Returning to the shell while a pageless popup covers an exiting root
+        // route removes the root PageRoute via didRemove (and pops the popup,
+        // which is not a PageRoute); didChangeTop must still restore shell
+        // tracking for '/' and subsequent tab switches.
+        router.push('/feedback');
+        await tester.pumpAndSettle();
+        expect(screens.last, '/feedback');
+
+        final rootContext = router.routerDelegate.navigatorKey.currentContext!;
+        showDialog<void>(
+          context: rootContext,
+          builder: (_) => const AlertDialog(content: Text('Popup')),
+        );
+        await tester.pumpAndSettle();
+
+        router.go('/');
+        await tester.pumpAndSettle();
+        expect(find.text('Popup'), findsNothing);
+        expect(screens.last, '/');
+
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(screens.last, '/settings');
       },
     );
 
@@ -1258,6 +1282,9 @@ void main() {
           container.read(routerProvider).state.matchedLocation,
           '/settings',
         );
+        verify(
+          () => analytics.logScreenView(screenName: '/settings'),
+        ).called(1);
       },
     );
   });

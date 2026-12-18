@@ -91,10 +91,12 @@ class _ScreenAnalyticsTracker {
   bool _rootTopIsShell = false;
   final Map<int, String> _branchTopScreens = <int, String>{};
 
-  NavigatorObserver createRootObserver() => _RootScreenObserver(this);
+  NavigatorObserver createRootObserver() =>
+      _PageRouteObserver(_onRootPageVisible);
 
-  NavigatorObserver createBranchObserver(int branchIndex) =>
-      _BranchScreenObserver(this, branchIndex);
+  NavigatorObserver createBranchObserver(int branchIndex) => _PageRouteObserver(
+    (settings) => _onBranchPageVisible(branchIndex, settings),
+  );
 
   void onActiveBranch(int branchIndex) {
     _activeBranchIndex = branchIndex;
@@ -142,57 +144,17 @@ class _ScreenAnalyticsTracker {
   }
 }
 
-class _RootScreenObserver extends NavigatorObserver {
-  _RootScreenObserver(this._tracker);
+/// Forwards every topmost [PageRoute] transition (push, replace, pop, or
+/// removal behind a pageless popup) to [_onPageVisible].
+class _PageRouteObserver extends NavigatorObserver {
+  _PageRouteObserver(this._onPageVisible);
 
-  final _ScreenAnalyticsTracker _tracker;
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (route is PageRoute) {
-      _tracker._onRootPageVisible(route.settings);
-    }
-  }
+  final void Function(RouteSettings settings) _onPageVisible;
 
   @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
-    if (newRoute is PageRoute) {
-      _tracker._onRootPageVisible(newRoute.settings);
-    }
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (route is PageRoute && previousRoute is PageRoute) {
-      _tracker._onRootPageVisible(previousRoute.settings);
-    }
-  }
-}
-
-class _BranchScreenObserver extends NavigatorObserver {
-  _BranchScreenObserver(this._tracker, this._branchIndex);
-
-  final _ScreenAnalyticsTracker _tracker;
-  final int _branchIndex;
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (route is PageRoute) {
-      _tracker._onBranchPageVisible(_branchIndex, route.settings);
-    }
-  }
-
-  @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
-    if (newRoute is PageRoute) {
-      _tracker._onBranchPageVisible(_branchIndex, newRoute.settings);
-    }
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (route is PageRoute && previousRoute is PageRoute) {
-      _tracker._onBranchPageVisible(_branchIndex, previousRoute.settings);
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    if (topRoute is PageRoute) {
+      _onPageVisible(topRoute.settings);
     }
   }
 }
