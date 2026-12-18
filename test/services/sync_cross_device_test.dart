@@ -328,15 +328,24 @@ void main() {
       await service.pullAll(_uid);
       expect((await dbA.materialsDao.getAllClays()).single.name, 'Stoneware');
 
-      // Advance server time so the incremental pull starts at 12:05.
+      // Advance server time so the incremental pull starts at 12:05:00.
       serverTime = DateTime(2026, 6, 1, 12, 5, 0);
       // While the slow pull finishes reading later collections, another device
-      // renames the clay after the clays query already returned.
+      // renames the clay at 12:05:04 (after clays returned) and a later
+      // collection (tags) receives a doc at 12:07:00 — past the 1-minute
+      // overlap window — so a broken post-pull or cross-collection watermark
+      // would skip the 12:05:04 clay rename on the next sync.
       hooked.afterQuery = (collection) async {
         if (collection != 'clays') return;
-        serverTime = DateTime(2026, 6, 1, 12, 5, 4);
         await hooked.doc('users/$_uid/clays/c1').update({
           'name': 'Speckled Stoneware',
+          'updatedAt': Timestamp.fromDate(DateTime(2026, 6, 1, 12, 5, 4)),
+        });
+        serverTime = DateTime(2026, 6, 1, 12, 7, 0);
+        await hooked.doc('users/$_uid/tags/t-late').set({
+          'name': 'Late Tag',
+          'sortOrder': 0,
+          'createdAt': Timestamp.fromDate(serverTime),
           'updatedAt': Timestamp.fromDate(serverTime),
         });
       };
@@ -344,9 +353,9 @@ void main() {
       await service.pullChangedSince(_uid);
       hooked.afterQuery = null;
 
-      // The watermark stayed at or behind the pre-query clock, so the next
-      // incremental pull picks up the late rename.
-      serverTime = DateTime(2026, 6, 1, 12, 5, 10);
+      // The clays watermark stayed at or behind the pre-query clock (12:05:00),
+      // unaffected by the 12:07:00 completion time and later-collection doc.
+      serverTime = DateTime(2026, 6, 1, 12, 7, 10);
       await service.pullChangedSince(_uid);
       expect(
         (await dbA.materialsDao.getAllClays()).single.name,

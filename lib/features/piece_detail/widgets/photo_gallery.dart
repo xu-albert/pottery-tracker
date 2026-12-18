@@ -30,6 +30,7 @@ class PhotoGallery extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final galleryContext = context;
     final photoPaths = ref.watch(photoPathsProvider);
     final photoEncryption = ref.watch(photoEncryptionProvider);
     return Padding(
@@ -45,7 +46,7 @@ class PhotoGallery extends ConsumerWidget {
           childAspectRatio: 1.0,
         ),
         itemCount: photos.length + (onAddPhoto != null ? 1 : 0),
-        itemBuilder: (context, index) {
+        itemBuilder: (tileContext, index) {
           // "+" add photo button as last item
           if (index == photos.length) {
             return GestureDetector(
@@ -82,7 +83,7 @@ class PhotoGallery extends ConsumerWidget {
               );
             },
             onLongPress: photos.length > 1 && onDelete != null
-                ? () => _showPhotoActions(context, photo)
+                ? () => _showPhotoActions(galleryContext, photo)
                 : null,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(AppSizes.radiusSm),
@@ -155,6 +156,7 @@ class PhotoGallery extends ConsumerWidget {
             isDestructiveAction: true,
             onPressed: () {
               Navigator.pop(ctx);
+              if (!context.mounted) return;
               _confirmDelete(context, photo);
             },
             child: Text(l10n.deletePhoto),
@@ -171,6 +173,7 @@ class PhotoGallery extends ConsumerWidget {
   /// A deleted photo is gone from every device once it syncs, and the action
   /// sheet's button sits where a stray second tap lands, so it is confirmed.
   Future<void> _confirmDelete(BuildContext context, Photo photo) async {
+    if (!context.mounted) return;
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await showCupertinoDialog<bool>(
       context: context,

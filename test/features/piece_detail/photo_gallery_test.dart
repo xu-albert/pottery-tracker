@@ -89,5 +89,62 @@ void main() {
 
       expect(deleted.map((p) => p.id), ['photo-1']);
     });
+
+    testWidgets(
+      'unmounting the gallery while the action sheet is open does not throw',
+      (tester) async {
+        final showGallery = ValueNotifier<bool>(true);
+        addTearDown(showGallery.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              photoPathsProvider.overrideWithValue(
+                PhotoPaths(Directory.systemTemp.path),
+              ),
+              photoEncryptionProvider.overrideWithValue(
+                PhotoEncryptionService.passthrough(),
+              ),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: const [Locale('en')],
+              home: Scaffold(
+                body: ValueListenableBuilder<bool>(
+                  valueListenable: showGallery,
+                  builder: (_, visible, _) => visible
+                      ? PhotoGallery(
+                          photos: [
+                            makePhoto(),
+                            makePhoto(id: 'photo-2'),
+                          ],
+                          onDelete: deleted.add,
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.longPress(find.byType(ClipRRect).first);
+        await tester.pumpAndSettle();
+
+        // Simulate a sync update or navigation unmounting PhotoGallery while
+        // the action sheet is still on screen.
+        showGallery.value = false;
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Delete Photo'));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(CupertinoAlertDialog), findsNothing);
+        expect(deleted, isEmpty);
+      },
+    );
   });
 }

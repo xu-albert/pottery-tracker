@@ -13,8 +13,8 @@ import 'sync_trigger.dart';
 /// trigger it.
 ///
 /// Every screen goes through here so the sync-enqueue rules for create,
-/// rename, color update, and delete live at one tested boundary rather than
-/// being restated at each call site.
+/// rename, color update, reorder, and delete live at one tested boundary
+/// rather than being restated at each call site.
 class MaterialWriter {
   final MaterialsDao _dao;
   final SyncTrigger _trigger;
