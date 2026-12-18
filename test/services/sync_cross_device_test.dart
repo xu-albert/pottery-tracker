@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/drift.dart' hide Query, isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_storage_mocks/firebase_storage_mocks.dart';
@@ -311,6 +311,84 @@ void main() {
         (await dbA.photosDao.getPhotoById('ph1'))!.cloudUrl,
         'https://example.test/ph1.jpg',
       );
+    });
+
+    test('a clay edited by another device while a slow incremental pull is '
+        'running still arrives on the next pull', () async {
+      var serverTime = DateTime(2026, 6, 1, 12, 0, 0);
+      final hooked = _QueryHookFirestore(clock: Clock(() => serverTime));
+      final service = SyncService(dbA, hooked, storage, queue: queueA);
+
+      await hooked.doc('users/$_uid/clays/c1').set({
+        'name': 'Stoneware',
+        'sortOrder': 0,
+        'createdAt': Timestamp.fromDate(serverTime),
+        'updatedAt': Timestamp.fromDate(serverTime),
+      });
+      await service.pullAll(_uid);
+      expect((await dbA.materialsDao.getAllClays()).single.name, 'Stoneware');
+
+      // Advance server time so the incremental pull starts at 12:05:00.
+      serverTime = DateTime(2026, 6, 1, 12, 5, 0);
+      // While the slow pull finishes reading later collections, another device
+      // renames the clay at 12:05:04 (after clays returned) and a later
+      // collection (tags) receives a doc at 12:07:00 — past the 1-minute
+      // overlap window — so a broken post-pull or cross-collection watermark
+      // would skip the 12:05:04 clay rename on the next sync.
+      hooked.afterQuery = (collection) async {
+        if (collection != 'clays') return;
+        await hooked.doc('users/$_uid/clays/c1').update({
+          'name': 'Speckled Stoneware',
+          'updatedAt': Timestamp.fromDate(DateTime(2026, 6, 1, 12, 5, 4)),
+        });
+        serverTime = DateTime(2026, 6, 1, 12, 7, 0);
+        await hooked.doc('users/$_uid/tags/t-late').set({
+          'name': 'Late Tag',
+          'sortOrder': 0,
+          'createdAt': Timestamp.fromDate(serverTime),
+          'updatedAt': Timestamp.fromDate(serverTime),
+        });
+      };
+
+      await service.pullChangedSince(_uid);
+      hooked.afterQuery = null;
+
+      // The clays watermark stayed at or behind the pre-query clock (12:05:00),
+      // unaffected by the 12:07:00 completion time and later-collection doc.
+      serverTime = DateTime(2026, 6, 1, 12, 7, 10);
+      await service.pullChangedSince(_uid);
+      expect(
+        (await dbA.materialsDao.getAllClays()).single.name,
+        'Speckled Stoneware',
+      );
+    });
+
+    test('a backdated piece uploaded by an older client within the pull '
+        'overlap window still arrives on the next incremental pull', () async {
+      var serverTime = DateTime(2026, 6, 1, 12, 0, 0);
+      final server = FakeFirebaseFirestore(clock: Clock(() => serverTime));
+      final onA = SyncService(dbA, server, storage, queue: queueA);
+
+      await server.doc('users/$_uid/pieces/p1').set({
+        'title': 'Initial',
+        'isArchived': false,
+        'createdAt': Timestamp.fromDate(serverTime),
+        'updatedAt': Timestamp.fromDate(serverTime),
+      });
+      await onA.pullAll(_uid);
+
+      // An older client uploads a piece stamped 30s before A's watermark.
+      final backdated = serverTime.subtract(const Duration(seconds: 30));
+      await server.doc('users/$_uid/pieces/p-old-client').set({
+        'title': 'Backdated Upload',
+        'isArchived': false,
+        'createdAt': Timestamp.fromDate(backdated),
+        'updatedAt': Timestamp.fromDate(backdated),
+      });
+
+      serverTime = DateTime(2026, 6, 1, 12, 1, 0);
+      await onA.pullChangedSince(_uid);
+      expect(await titleOn(dbA, 'p-old-client'), 'Backdated Upload');
     });
 
     test('renaming or deleting a glaze or tag here does not keep out another '
@@ -1528,6 +1606,8 @@ void main() {
 /// user's tree has returned, before the reader sees it — standing in for a
 /// push that lands while a pull's query is in the air.
 class _QueryHookFirestore extends FakeFirebaseFirestore {
+  _QueryHookFirestore({super.clock});
+
   Future<void> Function(String collection)? afterQuery;
 
   @override
@@ -1567,9 +1647,61 @@ class _HookedCollection implements CollectionReference<Map<String, dynamic>> {
       _inner.doc(path);
 
   @override
+  Query<Map<String, dynamic>> where(
+    Object field, {
+    Object? isEqualTo,
+    Object? isNotEqualTo,
+    Object? isLessThan,
+    Object? isLessThanOrEqualTo,
+    Object? isGreaterThan,
+    Object? isGreaterThanOrEqualTo,
+    Object? arrayContains,
+    Iterable<Object?>? arrayContainsAny,
+    Iterable<Object?>? whereIn,
+    Iterable<Object?>? whereNotIn,
+    bool? isNull,
+  }) => _HookedQuery(
+    _inner.where(
+      field,
+      isEqualTo: isEqualTo,
+      isNotEqualTo: isNotEqualTo,
+      isLessThan: isLessThan,
+      isLessThanOrEqualTo: isLessThanOrEqualTo,
+      isGreaterThan: isGreaterThan,
+      isGreaterThanOrEqualTo: isGreaterThanOrEqualTo,
+      arrayContains: arrayContains,
+      arrayContainsAny: arrayContainsAny,
+      whereIn: whereIn,
+      whereNotIn: whereNotIn,
+      isNull: isNull,
+    ),
+    id,
+    _firestore,
+  );
+
+  @override
   Future<QuerySnapshot<Map<String, dynamic>>> get([GetOptions? options]) async {
     final snap = await _inner.get(options);
     await _firestore.afterQuery?.call(id);
+    return snap;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// ignore: subtype_of_sealed_class
+class _HookedQuery implements Query<Map<String, dynamic>> {
+  _HookedQuery(this._inner, this._collectionId, this._firestore);
+
+  final Query<Map<String, dynamic>> _inner;
+  final String _collectionId;
+  final _QueryHookFirestore _firestore;
+
+  @override
+  Future<QuerySnapshot<Map<String, dynamic>>> get([GetOptions? options]) async {
+    final snap = await _inner.get(options);
+    await _firestore.afterQuery?.call(_collectionId);
     return snap;
   }
 
