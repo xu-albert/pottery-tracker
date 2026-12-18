@@ -103,6 +103,10 @@ class PhotoHealthService {
 
   bool _unrecoverableReported = false;
   String? _cachedAppVersion;
+  // Keyed by uid so a startup repair count for one account survives a failed
+  // offline startup write or subsequent post_sync merge without leaking across
+  // accounts.
+  final Map<String, int> _startupRepairedCountByUid = <String, int>{};
 
   static bool _defaultIsFirebaseReady() {
     try {
@@ -227,6 +231,12 @@ class PhotoHealthService {
     String? uid,
     bool? emitUnrecoverableOnStartup,
   }) async {
+    if (snapshot.trigger == PhotoHealthTrigger.startup &&
+        uid != null &&
+        uid.isNotEmpty) {
+      _startupRepairedCountByUid[uid] = snapshot.repairedCount;
+    }
+
     unawaited(
       _telemetry.logBreadcrumb(
         'photo_health.check',
@@ -339,6 +349,16 @@ class PhotoHealthService {
     required String platform,
   }) async {
     if (uid == null || uid.isEmpty) return;
+    final int? firestoreRepairedCount;
+    if (snapshot.trigger == PhotoHealthTrigger.startup ||
+        snapshot.repairedCount > 0) {
+      firestoreRepairedCount = snapshot.repairedCount;
+    } else {
+      // post_sync runs seconds after startup on the same document; carry the
+      // startup count recorded for this uid, or omit the field so merge:true
+      // never overwrites an earlier startup repair count with 0.
+      firestoreRepairedCount = _startupRepairedCountByUid[uid];
+    }
     try {
       final firestore = _firestoreOverride ?? FirebaseFirestore.instance;
       await firestore
@@ -353,7 +373,7 @@ class PhotoHealthService {
             'checkedAt': FieldValue.serverTimestamp(),
             'totalPhotos': snapshot.totalPhotos,
             'presentLocal': snapshot.presentLocal,
-            'repairedCount': snapshot.repairedCount,
+            'repairedCount': ?firestoreRepairedCount,
             'missingLocal': snapshot.missingLocal,
             'missingWithCloud': snapshot.missingWithCloud,
             'missingUnrecoverable': snapshot.missingUnrecoverable,

@@ -7,11 +7,11 @@ import '../../../l10n/app_localizations.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../services/material_writer.dart';
-import '../../../services/sync_trigger.dart';
 
 class MetadataForm extends StatefulWidget {
   final Piece piece;
   final MaterialsDao materialsDao;
+  final MaterialWriter materialWriter;
   final List<GlazeOption> selectedGlazes;
   final List<TagOption> selectedTags;
   final void Function({
@@ -24,18 +24,17 @@ class MetadataForm extends StatefulWidget {
   onUpdateField;
   final Future<void> Function(List<String> glazeOptionIds) onUpdateGlazes;
   final Future<void> Function(List<String> tagOptionIds) onUpdateTags;
-  final SyncTrigger syncTrigger;
 
   const MetadataForm({
     super.key,
     required this.piece,
     required this.materialsDao,
+    required this.materialWriter,
     required this.selectedGlazes,
     required this.selectedTags,
     required this.onUpdateField,
     required this.onUpdateGlazes,
     required this.onUpdateTags,
-    required this.syncTrigger,
   });
 
   @override
@@ -48,8 +47,7 @@ class MetadataFormState extends State<MetadataForm> {
   List<GlazeOption> _recentGlazes = [];
   List<TagOption> _recentTags = [];
 
-  MaterialWriter get _materials =>
-      MaterialWriter(widget.materialsDao, widget.syncTrigger);
+  MaterialWriter get _materials => widget.materialWriter;
 
   @override
   void initState() {

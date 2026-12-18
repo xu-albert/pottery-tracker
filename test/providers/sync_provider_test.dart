@@ -2263,6 +2263,111 @@ void main() {
     );
 
     test(
+      'syncStateProvider post_sync photo_health preserves startup repairedCount in Firestore',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync('sync_health_repair_');
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final now = DateTime.utc(2026, 9, 9, 10);
+        await db.piecesDao.insertPiece(
+          PiecesCompanion.insert(id: 'p1', createdAt: now, updatedAt: now),
+        );
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'ph-1',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'ph-1'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        final photoPaths = PhotoPaths(docs.path);
+        photoPaths.mainFile('p1', 'ph-1')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xD9]);
+
+        final firestore = FakeFirebaseFirestore();
+        final analyticsEvents = <Map<String, Object>>[];
+        final health = PhotoHealthService(
+          isFirebaseReady: () => true,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, params) => analyticsEvents.add(params),
+          firestore: firestore,
+          packageInfoLoader: () async => PackageInfo(
+            appName: 'Potter Journal',
+            packageName: 'com.albertxu.potterytracker',
+            version: '1.2.5',
+            buildNumber: '30',
+          ),
+          platformResolver: () => 'ios',
+        );
+
+        await health.report(
+          db: db,
+          photoPaths: photoPaths,
+          trigger: PhotoHealthTrigger.startup,
+          repairedCount: 4,
+          uid: 'user-1',
+        );
+
+        final syncService = MockSyncService();
+        final queue = MockSyncQueue();
+        when(
+          () => syncService.getLocalDataOwner(),
+        ).thenAnswer((_) async => 'user-1');
+        when(
+          () => syncService.getDeviceContested(),
+        ).thenAnswer((_) async => false);
+        when(
+          () => syncService.checkServerReachability(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.getLastPulledAt(any()),
+        ).thenAnswer((_) async => now);
+        when(
+          () => syncService.pullChangedSince(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.pendingPhotoUploadIds(),
+        ).thenAnswer((_) async => const <String>{});
+        when(() => queue.getAll()).thenAnswer((_) async => const []);
+        when(() => queue.pendingCount).thenAnswer((_) async => 0);
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            photoHealthServiceProvider.overrideWithValue(health),
+            authProvider.overrideWith((_) => AuthNotifier.withState(_signedIn)),
+            syncQueueProvider.overrideWithValue(queue),
+            syncServiceProvider.overrideWithValue(syncService),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        container.read(syncStateProvider);
+        await _settle();
+
+        expect(analyticsEvents, hasLength(2));
+        expect(analyticsEvents[0]['trigger'], 'startup');
+        expect(analyticsEvents[0]['repaired_count'], 4);
+        expect(analyticsEvents[1]['trigger'], 'post_sync');
+        expect(analyticsEvents[1]['repaired_count'], 0);
+
+        final doc = await firestore
+            .doc('users/user-1/diagnostics/photo_health')
+            .get();
+        expect(doc.exists, isTrue);
+        expect(doc.data()!['trigger'], 'post_sync');
+        expect(doc.data()!['repairedCount'], 4);
+      },
+    );
+
+    test(
       'syncStateProvider clears deferred sweep flag and removes orphaned photo '
       'files after sync while keeping active photos intact',
       () async {

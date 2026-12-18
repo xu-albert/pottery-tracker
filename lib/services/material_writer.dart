@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:firebase_analytics/firebase_analytics.dart';
 import '../database/daos/materials_dao.dart';
 import '../database/database.dart';
 import 'sync_trigger.dart';
@@ -16,25 +18,49 @@ import 'sync_trigger.dart';
 class MaterialWriter {
   final MaterialsDao _dao;
   final SyncTrigger _trigger;
+  final FirebaseAnalytics? _analytics;
 
-  const MaterialWriter(this._dao, this._trigger);
+  const MaterialWriter(this._dao, this._trigger, {FirebaseAnalytics? analytics})
+    : _analytics = analytics;
 
   Future<ClayOption> clay(String name) async {
     final (clay, created) = await _dao.findOrCreateClay(name);
-    if (created) await _trigger.afterClayWrite(clay.id);
+    if (created) {
+      await _trigger.afterClayWrite(clay.id);
+      _logMaterialCreated('clay');
+    }
     return clay;
   }
 
   Future<GlazeOption> glaze(String name) async {
     final (glaze, created) = await _dao.findOrCreateGlaze(name);
-    if (created) await _trigger.afterGlazeWrite(glaze.id);
+    if (created) {
+      await _trigger.afterGlazeWrite(glaze.id);
+      _logMaterialCreated('glaze');
+    }
     return glaze;
   }
 
   Future<TagOption> tag(String name) async {
     final (tag, created) = await _dao.findOrCreateTag(name);
-    if (created) await _trigger.afterTagWrite(tag.id);
+    if (created) {
+      await _trigger.afterTagWrite(tag.id);
+      _logMaterialCreated('tag');
+    }
     return tag;
+  }
+
+  void _logMaterialCreated(String materialType) {
+    final analytics = _analytics;
+    if (analytics == null) return;
+    unawaited(
+      Future<void>.sync(
+        () => analytics.logEvent(
+          name: 'material_created',
+          parameters: {'material_type': materialType},
+        ),
+      ).catchError((_) {}),
+    );
   }
 
   /// Renames a clay, and queues the clay and every piece the rename rewrote:
