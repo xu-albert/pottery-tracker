@@ -124,7 +124,11 @@ class _PhotoReorderScreenState extends ConsumerState<PhotoReorderScreen> {
             },
             itemBuilder: (context, index) {
               final photo = _photos[index];
-              final file = photoPaths.resolveDisplayFile(photo);
+              final file = photoPaths.resolveDisplayFile(
+                photo,
+                encryption: photoEncryption,
+              );
+              final mainFile = photoPaths.resolveMainFile(photo);
               Widget brokenTile() => Container(
                 color: AppColors.peach.withValues(alpha: 0.3),
                 child: const Icon(Icons.broken_image, size: 24),
@@ -173,17 +177,12 @@ class _PhotoReorderScreenState extends ConsumerState<PhotoReorderScreen> {
                           child: SizedBox(
                             width: 64,
                             height: 64,
-                            child: file.existsSync()
-                                ? Image(
-                                    key: ValueKey(file.path),
-                                    image: encryptedFileImageProvider(
-                                      file,
-                                      encryption: photoEncryption,
-                                    ),
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => brokenTile(),
-                                  )
-                                : brokenTile(),
+                            child: buildEncryptedPhotoImage(
+                              displayFile: file,
+                              mainFile: mainFile,
+                              encryption: photoEncryption,
+                              fallbackBuilder: brokenTile,
+                            ),
                           ),
                         ),
                         const SizedBox(width: AppSizes.md),

@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/database/database.dart';
+import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 
 import '../helpers/fixtures.dart';
@@ -122,6 +124,48 @@ void main() {
         );
 
         expect(paths.resolveDisplayFile(photo).path, mainFile.path);
+      },
+    );
+
+    test(
+      'resolveDisplayFile skips 0-byte and undecryptable thumbnails in favor '
+      'of the main photo',
+      () {
+        final service = PhotoEncryptionService(
+          masterKey: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+        );
+        final wrongKey = PhotoEncryptionService(
+          masterKey: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+        );
+        final mainFile = File(p.join(docsDir.path, 'photos', 'p1', 'ph1.jpg'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(
+            service.encrypt(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9])),
+          );
+        final thumbFile = File(
+          p.join(docsDir.path, 'photos', 'p1', 'ph1_thumb.jpg'),
+        );
+        final photo = makePhoto(
+          id: 'ph1',
+          pieceId: 'p1',
+          localPath: 'photos/p1/ph1.jpg',
+          thumbnailPath: 'photos/p1/ph1_thumb.jpg',
+        );
+
+        thumbFile.writeAsBytesSync(const []);
+        expect(paths.resolveDisplayFile(photo).path, mainFile.path);
+        expect(
+          paths.resolveDisplayFile(photo, encryption: service).path,
+          mainFile.path,
+        );
+
+        thumbFile.writeAsBytesSync(
+          wrongKey.encrypt(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9])),
+        );
+        expect(
+          paths.resolveDisplayFile(photo, encryption: service).path,
+          mainFile.path,
+        );
       },
     );
 

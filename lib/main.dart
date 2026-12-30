@@ -259,6 +259,7 @@ Future<PhotoHealthSnapshot?> reportStartupPhotoHealth({
   required PhotoPaths photoPaths,
   required int repairedCount,
   required SharedPreferences prefs,
+  PhotoEncryptionService? photoEncryption,
   PhotoHealthService? photoHealth,
   String? Function()? currentUid,
 }) {
@@ -291,6 +292,7 @@ Future<PhotoHealthSnapshot?> reportStartupPhotoHealth({
     db: db,
     photoPaths: photoPaths,
     trigger: PhotoHealthTrigger.startup,
+    photoEncryption: photoEncryption,
     repairedCount: repairedCount,
     uid: eligibleUid,
     emitUnrecoverableOnStartup: emitUnrecoverableOnStartup,
@@ -426,6 +428,7 @@ Future<void> _runPotteryApp(AppDatabase db, {String? masterKey}) async {
       photoPaths: photoPaths,
       repairedCount: repaired,
       prefs: prefs,
+      photoEncryption: photoEncryption,
     ),
   );
   unawaited(

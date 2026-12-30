@@ -7,6 +7,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../database/database.dart';
+import 'photo_encryption_service.dart';
 import 'photo_paths.dart';
 import 'telemetry_service.dart';
 
@@ -158,16 +159,18 @@ class PhotoHealthService {
     required AppDatabase db,
     required PhotoPaths photoPaths,
     required PhotoHealthTrigger trigger,
+    PhotoEncryptionService? photoEncryption,
     int repairedCount = 0,
   }) async {
     final allPhotos = await db.photosDao.getAllPhotos();
+    final reader = photoEncryption ?? PhotoEncryptionService.passthrough();
     var presentLocal = 0;
     var missingLocal = 0;
     var missingWithCloud = 0;
     var missingUnrecoverable = 0;
 
     for (final photo in allPhotos) {
-      if (photoPaths.resolveMainFile(photo).existsSync()) {
+      if (reader.canReadFileSync(photoPaths.resolveMainFile(photo))) {
         presentLocal++;
       } else {
         missingLocal++;
@@ -197,6 +200,7 @@ class PhotoHealthService {
     required AppDatabase db,
     required PhotoPaths photoPaths,
     required PhotoHealthTrigger trigger,
+    PhotoEncryptionService? photoEncryption,
     int repairedCount = 0,
     String? uid,
     bool? emitUnrecoverableOnStartup,
@@ -207,6 +211,7 @@ class PhotoHealthService {
         db: db,
         photoPaths: photoPaths,
         trigger: trigger,
+        photoEncryption: photoEncryption,
         repairedCount: repairedCount,
       );
     } catch (e) {

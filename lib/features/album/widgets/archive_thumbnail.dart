@@ -20,7 +20,10 @@ class ArchiveThumbnail extends ConsumerWidget {
     final photoEncryption = ref.watch(photoEncryptionProvider);
     final coverPhoto = piece.coverPhoto;
     final coverFile = coverPhoto != null
-        ? photoPaths.resolveDisplayFile(coverPhoto)
+        ? photoPaths.resolveDisplayFile(coverPhoto, encryption: photoEncryption)
+        : null;
+    final mainFile = coverPhoto != null
+        ? photoPaths.resolveMainFile(coverPhoto)
         : null;
 
     return Semantics(
@@ -34,16 +37,13 @@ class ArchiveThumbnail extends ConsumerWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              coverFile != null && coverFile.existsSync()
-                  ? Image(
-                      key: ValueKey(coverFile.path),
-                      image: encryptedFileImageProvider(
-                        coverFile,
-                        encryption: photoEncryption,
-                        cacheWidth: AppSizes.thumbnailSize.toInt(),
-                      ),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _placeholder(),
+              coverFile != null && mainFile != null
+                  ? buildEncryptedPhotoImage(
+                      displayFile: coverFile,
+                      mainFile: mainFile,
+                      encryption: photoEncryption,
+                      cacheWidth: AppSizes.thumbnailSize.toInt(),
+                      fallbackBuilder: _placeholder,
                     )
                   : _placeholder(),
               Positioned(

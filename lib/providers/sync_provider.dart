@@ -2039,6 +2039,7 @@ final materialWriterProvider = Provider<MaterialWriter>((ref) {
 
 final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
   final photoPaths = ref.watch(photoPathsProvider);
+  final photoEncryption = ref.watch(photoEncryptionProvider);
   final photoHealth = ref.watch(photoHealthServiceProvider);
   final orphanSweeper = ref.watch(orphanPhotoSweeperProvider);
   var disposed = false;
@@ -2064,6 +2065,7 @@ final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
         db: db,
         photoPaths: photoPaths,
         trigger: PhotoHealthTrigger.postSync,
+        photoEncryption: photoEncryption,
         uid: uid,
       );
       if (shouldStop()) return;

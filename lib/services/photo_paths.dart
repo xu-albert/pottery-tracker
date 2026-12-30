@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:path/path.dart' as p;
 
 import '../database/database.dart';
+import 'photo_encryption_service.dart';
 import 'telemetry_service.dart';
 
 /// Canonical photo paths relative to the app's documents directory, and
@@ -86,13 +87,26 @@ class PhotoPaths {
     return canonical.existsSync() ? canonical : null;
   }
 
+  static bool _isNonEmptyFileSync(File file) {
+    try {
+      return file.existsSync() && file.lengthSync() > 0;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   /// Resolves the best local file to display in thumbnails and galleries:
-  /// prefers the thumbnail when it exists on disk and falls back to the
-  /// full-size photo so a missing or stale thumbnail never hides a photo
-  /// whose main file is present.
-  File resolveDisplayFile(Photo photo) {
+  /// prefers the thumbnail when it is present and readable on disk, and falls
+  /// back to the full-size photo so a missing, empty, or undecryptable
+  /// thumbnail never hides an intact main photo.
+  File resolveDisplayFile(Photo photo, {PhotoEncryptionService? encryption}) {
     final thumb = resolveThumbnailFile(photo);
-    if (thumb != null && thumb.existsSync()) return thumb;
+    if (thumb != null &&
+        (encryption != null
+            ? encryption.canReadFileSync(thumb)
+            : _isNonEmptyFileSync(thumb))) {
+      return thumb;
+    }
     return resolveMainFile(photo);
   }
 

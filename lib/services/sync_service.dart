@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/database.dart';
 import '../database/transfer_key_backup.dart';
+import '../widgets/encrypted_file_image.dart';
 import 'encryption_key_service.dart';
 import 'image_service.dart' show CompressFunction;
 import 'orphan_photo_sweeper.dart';
@@ -1803,6 +1804,7 @@ class SyncService {
     try {
       await tmp.writeAsBytes(bytes, flush: true);
       tmp.renameSync(target.path);
+      EncryptedFileImage.invalidatePath(target.path);
     } catch (_) {
       try {
         if (tmp.existsSync()) tmp.deleteSync();
@@ -1871,7 +1873,9 @@ class SyncService {
     }
 
     final nextThumb = thumbFile.existsSync() ? relThumb : null;
-    if (photo.localPath != relMain || photo.thumbnailPath != nextThumb) {
+    if (createdThumb ||
+        photo.localPath != relMain ||
+        photo.thumbnailPath != nextThumb) {
       await _db.photosDao.updatePhoto(
         PhotosCompanion(
           id: Value(photo.id),

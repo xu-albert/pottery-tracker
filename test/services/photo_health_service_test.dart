@@ -7,6 +7,7 @@ import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pottery_tracker/database/database.dart';
+import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/telemetry_service.dart';
@@ -155,6 +156,76 @@ void main() {
         expect(snapshot.missingLocal, 3);
         expect(snapshot.missingWithCloud, 1);
         expect(snapshot.missingUnrecoverable, 2);
+        expect(snapshot.allVisible, isFalse);
+      },
+    );
+
+    test(
+      'counts 0-byte and wrong-key PTE1 files as missingLocal with allVisible=false',
+      () async {
+        final activeEnc = PhotoEncryptionService(
+          masterKey: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+        );
+        final wrongEnc = PhotoEncryptionService(
+          masterKey: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+        );
+        final sampleJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]);
+
+        await seedPiece('piece-1');
+
+        // 1. Readable encrypted photo under active key.
+        await seedPhoto(
+          id: 'ph-valid-enc',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-valid-enc'),
+        );
+        photoPaths.mainFile('piece-1', 'ph-valid-enc')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(activeEnc.encrypt(sampleJpeg));
+
+        // 2. Readable legacy plaintext photo.
+        await seedPhoto(
+          id: 'ph-plain',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-plain'),
+          createFile: true,
+        );
+
+        // 3. Undecryptable wrong-key PTE1 file with cloudUrl.
+        await seedPhoto(
+          id: 'ph-wrong-key',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-wrong-key'),
+          cloudUrl: 'https://storage.googleapis.com/bucket/ph-wrong-key.jpg',
+        );
+        photoPaths.mainFile('piece-1', 'ph-wrong-key')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+
+        // 4. 0-byte local file with no cloudUrl.
+        await seedPhoto(
+          id: 'ph-empty',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-empty'),
+          cloudUrl: null,
+        );
+        photoPaths.mainFile('piece-1', 'ph-empty')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(const []);
+
+        final service = PhotoHealthService(isFirebaseReady: () => false);
+        final snapshot = await service.computeSnapshot(
+          db: db,
+          photoPaths: photoPaths,
+          photoEncryption: activeEnc,
+          trigger: PhotoHealthTrigger.startup,
+        );
+
+        expect(snapshot.totalPhotos, 4);
+        expect(snapshot.presentLocal, 2);
+        expect(snapshot.missingLocal, 2);
+        expect(snapshot.missingWithCloud, 1);
+        expect(snapshot.missingUnrecoverable, 1);
         expect(snapshot.allVisible, isFalse);
       },
     );

@@ -68,7 +68,10 @@ class PhotoGallery extends ConsumerWidget {
           }
 
           final photo = photos[index];
-          final displayFile = photoPaths.resolveDisplayFile(photo);
+          final displayFile = photoPaths.resolveDisplayFile(
+            photo,
+            encryption: photoEncryption,
+          );
           final fullFile = photoPaths.resolveMainFile(photo);
           return GestureDetector(
             onTap: () {
@@ -90,19 +93,13 @@ class PhotoGallery extends ConsumerWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  displayFile.existsSync()
-                      ? Image(
-                          key: ValueKey(displayFile.path),
-                          image: encryptedFileImageProvider(
-                            displayFile,
-                            encryption: photoEncryption,
-                          ),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => const Center(
-                            child: Icon(Icons.broken_image, size: 32),
-                          ),
-                        )
-                      : const Center(child: Icon(Icons.broken_image, size: 32)),
+                  buildEncryptedPhotoImage(
+                    displayFile: displayFile,
+                    mainFile: fullFile,
+                    encryption: photoEncryption,
+                    fallbackBuilder: () =>
+                        const Center(child: Icon(Icons.broken_image, size: 32)),
+                  ),
                   Positioned(
                     left: 0,
                     right: 0,

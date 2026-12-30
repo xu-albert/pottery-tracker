@@ -6,9 +6,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/features/piece_detail/widgets/photo_fullscreen.dart';
+import 'package:pottery_tracker/features/piece_detail/widgets/photo_gallery.dart';
 import 'package:pottery_tracker/providers/photo_encryption_provider.dart';
+import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/services/photo_encryption_service.dart';
+import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/widgets/encrypted_file_image.dart';
+
+import '../helpers/fixtures.dart';
 
 // Valid 1x1 transparent PNG so Flutter's real image decoder can decode it.
 final _oneByOnePng = base64Decode(
@@ -118,5 +123,81 @@ void main() {
     service.updateMasterKey(otherKey);
     final after = EncryptedFileImage(file, encryption: service);
     expect(after, isNot(equals(before)));
+  });
+
+  test('EncryptedFileImage equality changes on in-place file replacement or '
+      'path invalidation', () {
+    final service = PhotoEncryptionService(masterKey: masterKey);
+    final file = File(p.join(tempDir.path, 'healed.jpg'))
+      ..writeAsBytesSync(const []);
+
+    final beforeEmpty = EncryptedFileImage(file, encryption: service);
+    file.writeAsBytesSync(service.encrypt(_oneByOnePng));
+    final afterWrite = EncryptedFileImage(file, encryption: service);
+    expect(afterWrite, isNot(equals(beforeEmpty)));
+
+    // Same-size / same-mtime overwrite still busts equality via invalidatePath.
+    final beforeInvalidate = EncryptedFileImage(file, encryption: service);
+    EncryptedFileImage.invalidatePath(file.path);
+    final afterInvalidate = EncryptedFileImage(file, encryption: service);
+    expect(afterInvalidate, isNot(equals(beforeInvalidate)));
+  });
+
+  testWidgets('mounted PhotoGallery reloads immediately after in-place healing '
+      'at the same path', (tester) async {
+    final activeEnc = PhotoEncryptionService(masterKey: masterKey);
+    final wrongEnc = PhotoEncryptionService(masterKey: otherKey);
+    final photoPaths = PhotoPaths(tempDir.path);
+    final photo = makePhoto(
+      id: 'ph1',
+      pieceId: 'p1',
+      localPath: 'photos/p1/ph1.jpg',
+      thumbnailPath: null,
+    );
+    final mainFile = photoPaths.mainFile('p1', 'ph1')
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync(wrongEnc.encrypt(_oneByOnePng));
+
+    Widget buildGallery() => ProviderScope(
+      overrides: [
+        photoPathsProvider.overrideWithValue(photoPaths),
+        photoEncryptionProvider.overrideWithValue(activeEnc),
+      ],
+      child: MaterialApp(
+        home: Scaffold(body: PhotoGallery(photos: [photo])),
+      ),
+    );
+
+    Future<void> pumpUntil(bool Function() condition) async {
+      for (var i = 0; i < 40 && !condition(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    await tester.pumpWidget(buildGallery());
+    await pumpUntil(
+      () => find.byIcon(Icons.broken_image).evaluate().isNotEmpty,
+    );
+    expect(find.byIcon(Icons.broken_image), findsOneWidget);
+
+    // Heal the file in place at the exact same path, matching _downloadPhoto.
+    mainFile.writeAsBytesSync(activeEnc.encrypt(_oneByOnePng));
+    EncryptedFileImage.invalidatePath(mainFile.path);
+
+    await tester.pumpWidget(buildGallery());
+    await pumpUntil(() {
+      final raw = find.byType(RawImage).evaluate();
+      if (raw.isEmpty) return false;
+      return (raw.first.widget as RawImage).image != null;
+    });
+
+    expect(find.byIcon(Icons.broken_image), findsNothing);
+    final rawImage = tester.widget<RawImage>(find.byType(RawImage));
+    expect(rawImage.image, isNotNull);
+    expect(rawImage.image!.width, 1);
+    expect(rawImage.image!.height, 1);
   });
 }

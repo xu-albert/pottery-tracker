@@ -287,25 +287,23 @@ class _ScrollablePhotoRowState extends State<_ScrollablePhotoRow> {
             separatorBuilder: (_, _) => const SizedBox(width: AppSizes.sm),
             itemBuilder: (context, index) {
               final photo = widget.photos[index];
-              final file = widget.photoPaths.resolveDisplayFile(photo);
+              final file = widget.photoPaths.resolveDisplayFile(
+                photo,
+                encryption: widget.photoEncryption,
+              );
+              final mainFile = widget.photoPaths.resolveMainFile(photo);
               return ClipRRect(
                 borderRadius: BorderRadius.circular(AppSizes.radiusSm),
                 child: SizedBox(
                   width: widget.thumbSize,
                   height: widget.thumbSize,
-                  child: file.existsSync()
-                      ? Image(
-                          key: ValueKey(file.path),
-                          image: encryptedFileImageProvider(
-                            file,
-                            encryption: widget.photoEncryption,
-                            cacheWidth: AppSizes.thumbnailSize.toInt(),
-                          ),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) =>
-                              widget.placeholderBuilder(),
-                        )
-                      : widget.placeholderBuilder(),
+                  child: buildEncryptedPhotoImage(
+                    displayFile: file,
+                    mainFile: mainFile,
+                    encryption: widget.photoEncryption,
+                    cacheWidth: AppSizes.thumbnailSize.toInt(),
+                    fallbackBuilder: widget.placeholderBuilder,
+                  ),
                 ),
               );
             },
