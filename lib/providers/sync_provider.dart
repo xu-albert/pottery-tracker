@@ -15,6 +15,7 @@ import '../services/telemetry_service.dart';
 import 'analytics_provider.dart';
 import 'auth_provider.dart';
 import 'database_provider.dart';
+import 'local_backup_provider.dart';
 import 'materials_provider.dart';
 import 'orphan_photo_sweeper_provider.dart';
 import 'photo_encryption_provider.dart';
@@ -1742,7 +1743,13 @@ class SyncNotifier extends StateNotifier<SyncState> {
       return await _orphanSweeper.pauseDuring(() async {
         final auth = _ref.read(authProvider);
 
-        // Delete cloud data and account only if signed in
+        // Delete cloud data and account only if signed in. For local-only
+        // users, immediately purge any opted-in iCloud Drive vault copy too.
+        if (!auth.isSignedIn) {
+          try {
+            await _ref.read(icloudVaultServiceProvider).deleteAllVaultData();
+          } catch (_) {}
+        }
         if (auth.isSignedIn && auth.uid != null) {
           // Nothing past this may run unless the whole cloud tree is gone: the
           // account delete would leave no way back to photos still stored.
@@ -1854,6 +1861,11 @@ class SyncNotifier extends StateNotifier<SyncState> {
         await _ref.read(authProvider.notifier).signOut();
         sessionEnded = true;
         state = const SyncState(status: SyncStatus.disabled, pendingCount: 0);
+        try {
+          unawaited(
+            _ref.read(localBackupStateProvider.notifier).refreshFromPrefs(),
+          );
+        } catch (_) {}
         // A surviving account outranks an unsecured device: it is the outcome
         // the user has to act on, and the lock screen keeps offering the retry
         // that secures the device either way.

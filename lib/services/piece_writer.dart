@@ -31,6 +31,9 @@ class PieceWriter {
   final DateTime Function() _now;
   final InFlightPhotoTracker? _inFlight;
   final void Function()? _onCleanupFailed;
+  final void Function()? _onLocalLibraryChanged;
+  final Future<void> Function(String pieceId, String photoId)?
+  _onPermanentPhotoDeleted;
   final TelemetryService _telemetry;
 
   PieceWriter({
@@ -43,6 +46,9 @@ class PieceWriter {
     DateTime Function()? now,
     InFlightPhotoTracker? inFlightTracker,
     void Function()? onCleanupFailed,
+    void Function()? onLocalLibraryChanged,
+    Future<void> Function(String pieceId, String photoId)?
+    onPermanentPhotoDeleted,
     TelemetryService? telemetry,
   }) : _pieces = piecesDao,
        _photos = photosDao,
@@ -53,6 +59,8 @@ class PieceWriter {
        _now = now ?? DateTime.now,
        _inFlight = inFlightTracker,
        _onCleanupFailed = onCleanupFailed,
+       _onLocalLibraryChanged = onLocalLibraryChanged,
+       _onPermanentPhotoDeleted = onPermanentPhotoDeleted,
        _telemetry = telemetry ?? TelemetryService();
 
   /// Creates a piece from its first batch of processed photos and returns
@@ -94,6 +102,7 @@ class PieceWriter {
     for (final photo in photos) {
       await _sync.afterPhotoWrite(photo.photoId, includeFile: true);
     }
+    _onLocalLibraryChanged?.call();
     return title;
   }
 
@@ -112,6 +121,7 @@ class PieceWriter {
       }
     });
     await _sync.afterPhotoWrite(photo.photoId, includeFile: true);
+    _onLocalLibraryChanged?.call();
   }
 
   /// Runs [insert], which gives [photos]' files their rows. If it throws, the
@@ -200,6 +210,9 @@ class PieceWriter {
     // must not stop the cloud copy from being deleted too.
     await _sync.afterPhotoDeletion(photoId, pieceId: pieceId);
     await _cleanUp(() => _images.deletePhotoFiles(pieceId, photoId));
+    if (_onPermanentPhotoDeleted != null) {
+      await _onPermanentPhotoDeleted(pieceId, photoId);
+    }
 
     if (coverPhotoId == photoId) {
       final remaining = await _photos.getPhotosForPiece(pieceId);
@@ -327,6 +340,11 @@ class PieceWriter {
     // Queued before the files go, as in [permanentlyDeletePhoto].
     await _sync.afterPieceDeletion(pieceId, photoIds);
     await _cleanUp(() => _images.deletePhotos(pieceId));
+    if (_onPermanentPhotoDeleted != null) {
+      for (final photoId in photoIds) {
+        await _onPermanentPhotoDeleted(pieceId, photoId);
+      }
+    }
   }
 
   /// Permanently deletes every piece and standalone photo in Recently Deleted.

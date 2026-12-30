@@ -7,9 +7,12 @@ import '../../../l10n/app_localizations.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../providers/auth_provider.dart';
+import '../../../providers/local_backup_provider.dart';
 import '../../../providers/pieces_provider.dart';
 import '../../../providers/sync_provider.dart';
+import '../../../services/icloud_vault_service.dart';
 import '../../../services/sync_service.dart';
+import '../../settings/widgets/local_backup_consent_sheet.dart';
 import '../widgets/album_grid.dart';
 import '../widgets/search_bar.dart' as app;
 import '../widgets/filter_chips.dart';
@@ -91,21 +94,52 @@ class AlbumScreen extends ConsumerWidget {
       );
     }
 
-    // Genuine local-only session with photos stored only on this device.
-    final dismissed = ref.watch(localBackupBannerDismissedProvider);
-    if (!auth.isSignedIn &&
-        localOwner == null &&
-        !dismissed &&
-        summary.totalPhotos > 0) {
-      return _CompactStatusBanner(
-        icon: Icons.backup_outlined,
-        message: l10n.bannerLocalOnlyMessage,
-        tone: _BannerTone.neutral,
-        actionLabel: l10n.bannerBackupSetupAction,
-        onAction: () => GoRouter.maybeOf(context)?.go('/settings'),
-        dismissTooltip: l10n.dismiss,
-        onDismiss: () => unawaited(_dismissLocalOnlyBanner(ref)),
-      );
+    // Genuine local-only session: surface iCloud vault offline/error state if
+    // opted in, otherwise show the dismissible backup setup banner.
+    if (!auth.isSignedIn && localOwner == null) {
+      final localBackup = ref.watch(localBackupStateProvider);
+      final localSummary =
+          ref.watch(localPhotoBackupSummaryProvider).valueOrNull ??
+          const LocalPhotoBackupSummary();
+
+      if (localBackup.choice == LocalBackupChoice.icloudVault) {
+        if (localBackup.isOfflineWaiting && !localSummary.allBackedUp) {
+          return _CompactStatusBanner(
+            icon: Icons.cloud_queue,
+            message: l10n.icloudVaultOfflineWaiting,
+            tone: _BannerTone.neutral,
+            actionLabel: l10n.bannerDetailsAction,
+            onAction: () => GoRouter.maybeOf(context)?.go('/settings'),
+          );
+        }
+        if (localBackup.lastErrorCode != null || localSummary.failedCount > 0) {
+          return _CompactStatusBanner(
+            icon: Icons.cloud_off,
+            message: l10n.bannerICloudErrorMessage,
+            tone: _BannerTone.warning,
+            actionLabel: l10n.bannerRetryAction,
+            onAction: localBackup.isSyncingVault
+                ? null
+                : () => ref
+                      .read(localBackupStateProvider.notifier)
+                      .syncICloudVaultNow(),
+          );
+        }
+        return null;
+      }
+
+      final dismissed = ref.watch(localBackupBannerDismissedProvider);
+      if (!dismissed && summary.totalPhotos > 0) {
+        return _CompactStatusBanner(
+          icon: Icons.backup_outlined,
+          message: l10n.bannerLocalOnlyMessage,
+          tone: _BannerTone.neutral,
+          actionLabel: l10n.bannerBackupSetupAction,
+          onAction: () => showLocalBackupConsentSheet(context),
+          dismissTooltip: l10n.dismiss,
+          onDismiss: () => unawaited(_dismissLocalOnlyBanner(ref)),
+        );
+      }
     }
 
     return null;

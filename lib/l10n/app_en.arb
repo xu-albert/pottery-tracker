@@ -617,5 +617,94 @@
   "backupErrorQuota": "Cloud storage limit reached.",
   "@backupErrorQuota": { "description": "Plain-English backup error for storage quota exceeded" },
   "backupErrorGeneric": "Backup couldn't finish. Try again in a moment.",
-  "@backupErrorGeneric": { "description": "Plain-English fallback backup error" }
+  "@backupErrorGeneric": { "description": "Plain-English fallback backup error" },
+  "localBackupConsentTitle": "Back up your pottery journal",
+  "@localBackupConsentTitle": { "description": "Title of the opt-in local backup consent sheet" },
+  "localBackupConsentIosBody": "Keep automatic copies of your full-size photos and notes in your personal iCloud Drive, or save a portable backup file yourself.",
+  "@localBackupConsentIosBody": { "description": "Intro text on iOS local backup consent sheet" },
+  "localBackupConsentAndroidBody": "Local-only journals stay on this phone only. Save a portable backup archive to Google Drive or another safe location, or sign in to use cloud sync.",
+  "@localBackupConsentAndroidBody": { "description": "Intro text on Android local backup consent sheet" },
+  "localBackupOfflineLimitNote": "When offline, new photos wait for a connection and are not yet protected against phone loss.",
+  "@localBackupOfflineLimitNote": { "description": "Explains offline waiting limit in consent sheet" },
+  "localBackupDeclineWarning": "Keeping photos on this phone only means they are permanently unrecoverable if this phone is lost, reset, or uninstalled.",
+  "@localBackupDeclineWarning": { "description": "Explains declined-backup risk in consent sheet" },
+  "localBackupEnableICloud": "Turn on iCloud Drive backup",
+  "@localBackupEnableICloud": { "description": "Primary action to opt into automatic iCloud Drive vault on iOS" },
+  "localBackupKeepOnPhoneOnly": "Keep on this phone only",
+  "@localBackupKeepOnPhoneOnly": { "description": "Decline action on local backup consent sheet" },
+  "icloudVaultTitle": "iCloud Drive backup",
+  "@icloudVaultTitle": { "description": "Settings tile title for local-only iOS iCloud Drive vault" },
+  "icloudVaultNotBackedUp": "Not backed up",
+  "@icloudVaultNotBackedUp": { "description": "Status when local-only user has not enabled or has declined backup" },
+  "icloudVaultDeclinedSubtitle": "Kept on this phone only. Permanently lost if this phone is lost, reset, or uninstalled.",
+  "@icloudVaultDeclinedSubtitle": { "description": "Subtitle when user explicitly chose Keep on this phone only" },
+  "icloudVaultUnsetSubtitle": "Photos stay on this phone only until you turn on iCloud Drive backup or export an archive.",
+  "@icloudVaultUnsetSubtitle": { "description": "Subtitle before user makes a local backup choice" },
+  "icloudVaultSyncing": "Backing up to iCloud Drive...",
+  "@icloudVaultSyncing": { "description": "Status while iCloud Drive vault sync is running" },
+  "icloudVaultBackedUpCount": "{backedUp} of {total} photos backed up to iCloud Drive",
+  "@icloudVaultBackedUpCount": {
+    "description": "Exact photo count backed up to iCloud Drive vault",
+    "placeholders": {
+      "backedUp": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "icloudVaultOfflineWaiting": "Waiting for connection — not yet protected against phone loss",
+  "@icloudVaultOfflineWaiting": { "description": "Honest offline waiting status for iCloud Drive vault" },
+  "icloudVaultErrorDisabled": "iCloud Drive is turned off on this device. Enable iCloud Drive in iOS Settings to back up.",
+  "@icloudVaultErrorDisabled": { "description": "Error when iCloud Drive is disabled on iOS" },
+  "icloudVaultErrorQuota": "Your iCloud storage is full. Free up space to continue backing up.",
+  "@icloudVaultErrorQuota": { "description": "Error when iCloud storage quota is exceeded" },
+  "icloudVaultErrorGeneric": "iCloud Drive backup couldn't finish. Try again in a moment.",
+  "@icloudVaultErrorGeneric": { "description": "Generic error for iCloud Drive backup" },
+  "icloudVaultBackUpNow": "Back Up Now",
+  "@icloudVaultBackUpNow": { "description": "Button to trigger immediate iCloud Drive vault sync" },
+  "icloudVaultSetUp": "Set Up",
+  "@icloudVaultSetUp": { "description": "Button to open local backup consent sheet" },
+  "icloudVaultRestoreTitle": "Restore from iCloud Drive",
+  "@icloudVaultRestoreTitle": { "description": "Settings tile to restore local-only journal from iCloud Drive vault" },
+  "icloudVaultRestoreSubtitle": "Restore pieces and full-size photos from your iCloud Drive backup",
+  "@icloudVaultRestoreSubtitle": { "description": "Subtitle for Restore from iCloud Drive tile" },
+  "portableArchiveExportTitle": "Export backup archive",
+  "@portableArchiveExportTitle": { "description": "Settings tile to export an open .zip backup archive" },
+  "portableArchiveExportSubtitle": "Save a portable .zip copy of your journal and full-size photos",
+  "@portableArchiveExportSubtitle": { "description": "Subtitle for Export backup archive tile" },
+  "portableArchiveRestoreTitle": "Restore from backup archive",
+  "@portableArchiveRestoreTitle": { "description": "Settings tile to import an open .zip backup archive" },
+  "portableArchiveRestoreSubtitle": "Import pieces and photos from a saved .zip backup",
+  "@portableArchiveRestoreSubtitle": { "description": "Subtitle for Restore from backup archive tile" },
+  "portableArchiveExportSuccess": "{pieces, plural, =1{Exported 1 piece} other{Exported {pieces} pieces}} and {photos, plural, =1{1 photo} other{{photos} photos}}",
+  "@portableArchiveExportSuccess": {
+    "description": "Toast after exporting a portable backup archive",
+    "placeholders": {
+      "pieces": { "type": "int" },
+      "photos": { "type": "int" }
+    }
+  },
+  "portableArchiveRestoreSuccess": "{pieces, plural, =1{Restored 1 piece} other{Restored {pieces} pieces}} and {photos, plural, =1{1 photo} other{{photos} photos}}",
+  "@portableArchiveRestoreSuccess": {
+    "description": "Toast after restoring a portable backup archive or iCloud vault",
+    "placeholders": {
+      "pieces": { "type": "int" },
+      "photos": { "type": "int" }
+    }
+  },
+  "portableArchiveSignedInConfirmTitle": "Restore into signed-in account?",
+  "@portableArchiveSignedInConfirmTitle": { "description": "Confirmation title before restoring an archive into an already signed-in account" },
+  "portableArchiveSignedInConfirmMessage": "This device is signed in to an account. Restoring an archive will add its pieces and photos to this account and sync them to the cloud.",
+  "@portableArchiveSignedInConfirmMessage": { "description": "Confirmation message before restoring an archive into a signed-in account" },
+  "portableArchiveRestoreRefusedLocked": "This device is locked to another account and cannot restore an archive.",
+  "@portableArchiveRestoreRefusedLocked": { "description": "Error when archive restore is refused on a foreign-locked device" },
+  "portableArchiveRestoreFailed": "Could not restore backup: {reason}",
+  "@portableArchiveRestoreFailed": {
+    "description": "Error toast when archive or iCloud restore fails",
+    "placeholders": {
+      "reason": { "type": "String" }
+    }
+  },
+  "portableArchiveExportFailed": "Could not export backup archive.",
+  "@portableArchiveExportFailed": { "description": "Error toast when archive export fails" },
+  "bannerICloudErrorMessage": "iCloud Drive backup needs attention.",
+  "@bannerICloudErrorMessage": { "description": "Album banner when local-only iCloud Drive backup has an error" }
 }

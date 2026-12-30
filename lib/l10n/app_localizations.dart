@@ -1713,6 +1713,204 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Backup couldn\'t finish. Try again in a moment.'**
   String get backupErrorGeneric;
+
+  /// Title of the opt-in local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Back up your pottery journal'**
+  String get localBackupConsentTitle;
+
+  /// Intro text on iOS local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Keep automatic copies of your full-size photos and notes in your personal iCloud Drive, or save a portable backup file yourself.'**
+  String get localBackupConsentIosBody;
+
+  /// Intro text on Android local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Local-only journals stay on this phone only. Save a portable backup archive to Google Drive or another safe location, or sign in to use cloud sync.'**
+  String get localBackupConsentAndroidBody;
+
+  /// Explains offline waiting limit in consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'When offline, new photos wait for a connection and are not yet protected against phone loss.'**
+  String get localBackupOfflineLimitNote;
+
+  /// Explains declined-backup risk in consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Keeping photos on this phone only means they are permanently unrecoverable if this phone is lost, reset, or uninstalled.'**
+  String get localBackupDeclineWarning;
+
+  /// Primary action to opt into automatic iCloud Drive vault on iOS
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on iCloud Drive backup'**
+  String get localBackupEnableICloud;
+
+  /// Decline action on local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Keep on this phone only'**
+  String get localBackupKeepOnPhoneOnly;
+
+  /// Settings tile title for local-only iOS iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive backup'**
+  String get icloudVaultTitle;
+
+  /// Status when local-only user has not enabled or has declined backup
+  ///
+  /// In en, this message translates to:
+  /// **'Not backed up'**
+  String get icloudVaultNotBackedUp;
+
+  /// Subtitle when user explicitly chose Keep on this phone only
+  ///
+  /// In en, this message translates to:
+  /// **'Kept on this phone only. Permanently lost if this phone is lost, reset, or uninstalled.'**
+  String get icloudVaultDeclinedSubtitle;
+
+  /// Subtitle before user makes a local backup choice
+  ///
+  /// In en, this message translates to:
+  /// **'Photos stay on this phone only until you turn on iCloud Drive backup or export an archive.'**
+  String get icloudVaultUnsetSubtitle;
+
+  /// Status while iCloud Drive vault sync is running
+  ///
+  /// In en, this message translates to:
+  /// **'Backing up to iCloud Drive...'**
+  String get icloudVaultSyncing;
+
+  /// Exact photo count backed up to iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'{backedUp} of {total} photos backed up to iCloud Drive'**
+  String icloudVaultBackedUpCount(int backedUp, int total);
+
+  /// Honest offline waiting status for iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for connection — not yet protected against phone loss'**
+  String get icloudVaultOfflineWaiting;
+
+  /// Error when iCloud Drive is disabled on iOS
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive is turned off on this device. Enable iCloud Drive in iOS Settings to back up.'**
+  String get icloudVaultErrorDisabled;
+
+  /// Error when iCloud storage quota is exceeded
+  ///
+  /// In en, this message translates to:
+  /// **'Your iCloud storage is full. Free up space to continue backing up.'**
+  String get icloudVaultErrorQuota;
+
+  /// Generic error for iCloud Drive backup
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive backup couldn\'t finish. Try again in a moment.'**
+  String get icloudVaultErrorGeneric;
+
+  /// Button to trigger immediate iCloud Drive vault sync
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Now'**
+  String get icloudVaultBackUpNow;
+
+  /// Button to open local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Set Up'**
+  String get icloudVaultSetUp;
+
+  /// Settings tile to restore local-only journal from iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'Restore from iCloud Drive'**
+  String get icloudVaultRestoreTitle;
+
+  /// Subtitle for Restore from iCloud Drive tile
+  ///
+  /// In en, this message translates to:
+  /// **'Restore pieces and full-size photos from your iCloud Drive backup'**
+  String get icloudVaultRestoreSubtitle;
+
+  /// Settings tile to export an open .zip backup archive
+  ///
+  /// In en, this message translates to:
+  /// **'Export backup archive'**
+  String get portableArchiveExportTitle;
+
+  /// Subtitle for Export backup archive tile
+  ///
+  /// In en, this message translates to:
+  /// **'Save a portable .zip copy of your journal and full-size photos'**
+  String get portableArchiveExportSubtitle;
+
+  /// Settings tile to import an open .zip backup archive
+  ///
+  /// In en, this message translates to:
+  /// **'Restore from backup archive'**
+  String get portableArchiveRestoreTitle;
+
+  /// Subtitle for Restore from backup archive tile
+  ///
+  /// In en, this message translates to:
+  /// **'Import pieces and photos from a saved .zip backup'**
+  String get portableArchiveRestoreSubtitle;
+
+  /// Toast after exporting a portable backup archive
+  ///
+  /// In en, this message translates to:
+  /// **'{pieces, plural, =1{Exported 1 piece} other{Exported {pieces} pieces}} and {photos, plural, =1{1 photo} other{{photos} photos}}'**
+  String portableArchiveExportSuccess(int pieces, int photos);
+
+  /// Toast after restoring a portable backup archive or iCloud vault
+  ///
+  /// In en, this message translates to:
+  /// **'{pieces, plural, =1{Restored 1 piece} other{Restored {pieces} pieces}} and {photos, plural, =1{1 photo} other{{photos} photos}}'**
+  String portableArchiveRestoreSuccess(int pieces, int photos);
+
+  /// Confirmation title before restoring an archive into an already signed-in account
+  ///
+  /// In en, this message translates to:
+  /// **'Restore into signed-in account?'**
+  String get portableArchiveSignedInConfirmTitle;
+
+  /// Confirmation message before restoring an archive into a signed-in account
+  ///
+  /// In en, this message translates to:
+  /// **'This device is signed in to an account. Restoring an archive will add its pieces and photos to this account and sync them to the cloud.'**
+  String get portableArchiveSignedInConfirmMessage;
+
+  /// Error when archive restore is refused on a foreign-locked device
+  ///
+  /// In en, this message translates to:
+  /// **'This device is locked to another account and cannot restore an archive.'**
+  String get portableArchiveRestoreRefusedLocked;
+
+  /// Error toast when archive or iCloud restore fails
+  ///
+  /// In en, this message translates to:
+  /// **'Could not restore backup: {reason}'**
+  String portableArchiveRestoreFailed(String reason);
+
+  /// Error toast when archive export fails
+  ///
+  /// In en, this message translates to:
+  /// **'Could not export backup archive.'**
+  String get portableArchiveExportFailed;
+
+  /// Album banner when local-only iCloud Drive backup has an error
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive backup needs attention.'**
+  String get bannerICloudErrorMessage;
 }
 
 class _AppLocalizationsDelegate

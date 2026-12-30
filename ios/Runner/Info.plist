@@ -43,6 +43,18 @@
 	<string>Potter Journal uses the camera to take photos of your pottery pieces.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Potter Journal accesses your photo library to import photos of your pottery pieces.</string>
+	<key>NSUbiquitousContainers</key>
+	<dict>
+		<key>iCloud.com.albertxu.potterytracker</key>
+		<dict>
+			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
+			<false/>
+			<key>NSUbiquitousContainerName</key>
+			<string>Potter Journal</string>
+			<key>NSUbiquitousContainerSupportedFolderLevels</key>
+			<string>Any</string>
+		</dict>
+	</dict>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>FirebaseAppDelegateProxyEnabled</key>

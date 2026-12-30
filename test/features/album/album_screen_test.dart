@@ -6,12 +6,14 @@ import 'package:pottery_tracker/database/daos/pieces_dao.dart';
 import 'package:pottery_tracker/features/album/screens/album_screen.dart';
 import 'package:pottery_tracker/l10n/app_localizations.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
+import 'package:pottery_tracker/providers/local_backup_provider.dart';
 import 'package:pottery_tracker/providers/pieces_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/materials_provider.dart';
 import 'package:pottery_tracker/providers/photos_provider.dart';
 
+import 'package:pottery_tracker/services/icloud_vault_service.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
 
@@ -21,6 +23,15 @@ import '../../helpers/test_helpers.dart';
 
 class _IdleSyncNotifier extends SyncNotifier {
   _IdleSyncNotifier(Ref ref) : super(ref, SyncQueue(), _NoOpSyncService());
+}
+
+class _FixedLocalBackupNotifier extends LocalBackupNotifier {
+  _FixedLocalBackupNotifier(super.ref, LocalBackupState initial) {
+    state = initial;
+  }
+
+  @override
+  Future<void> refreshFromPrefs() async {}
 }
 
 class _NoOpSyncService implements SyncService {
@@ -211,5 +222,94 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets(
+      'shows offline waiting banner when local-only iCloud vault is waiting',
+      (tester) async {
+        await pumpApp(
+          tester,
+          const AlbumScreen(),
+          overrides: [
+            filteredPiecesProvider.overrideWith(
+              (ref) => Stream.value(<PieceWithCover>[]),
+            ),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: null),
+              ),
+            ),
+            localDataOwnerProvider.overrideWith((ref) => null),
+            localPhotoBackupSummaryProvider.overrideWith(
+              (ref) => Stream.value(
+                const LocalPhotoBackupSummary(
+                  totalPhotos: 2,
+                  backedUpCount: 1,
+                  pendingCount: 1,
+                ),
+              ),
+            ),
+            localBackupStateProvider.overrideWith(
+              (ref) => _FixedLocalBackupNotifier(
+                ref,
+                const LocalBackupState(
+                  choice: LocalBackupChoice.icloudVault,
+                  lastErrorCode: 'offline_waiting',
+                  loaded: true,
+                ),
+              ),
+            ),
+          ],
+        );
+
+        expect(
+          find.text(
+            'Waiting for connection — not yet protected against phone loss',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'shows iCloud error banner with Retry when local-only iCloud vault fails',
+      (tester) async {
+        await pumpApp(
+          tester,
+          const AlbumScreen(),
+          overrides: [
+            filteredPiecesProvider.overrideWith(
+              (ref) => Stream.value(<PieceWithCover>[]),
+            ),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: null),
+              ),
+            ),
+            localDataOwnerProvider.overrideWith((ref) => null),
+            localPhotoBackupSummaryProvider.overrideWith(
+              (ref) => Stream.value(
+                const LocalPhotoBackupSummary(totalPhotos: 2, failedCount: 1),
+              ),
+            ),
+            localBackupStateProvider.overrideWith(
+              (ref) => _FixedLocalBackupNotifier(
+                ref,
+                const LocalBackupState(
+                  choice: LocalBackupChoice.icloudVault,
+                  lastErrorCode: 'quota_exceeded',
+                  loaded: true,
+                ),
+              ),
+            ),
+          ],
+        );
+
+        expect(
+          find.text('iCloud Drive backup needs attention.'),
+          findsOneWidget,
+        );
+        expect(find.text('Retry'), findsOneWidget);
+      },
+    );
   });
 }

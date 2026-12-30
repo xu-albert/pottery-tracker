@@ -29,6 +29,7 @@ dependencies:
   exif: ^3.3.0
 
   # Utilities
+  archive: ^4.0.7
   uuid: ^4.6.0
   path_provider: ^2.1.6
   # Exact pin on purpose — see the "Android release" section of AGENTS.md.

@@ -207,15 +207,29 @@ class PhotoHealthService {
         }
       }
 
-      final state = backupStates[photo.id]?.state;
-      if (state == PhotoBackupStatus.unrecoverable) {
-        unrecoverableCount++;
-      } else if (state == PhotoBackupStatus.failed) {
-        failedBackupCount++;
-      } else if (state == PhotoBackupStatus.backedUp && hasCloud) {
-        backedUpCount++;
+      final row = backupStates[photo.id];
+      if (backupMode == 'icloud_vault') {
+        final localState = row?.localBackupState;
+        if (localState == PhotoBackupStatus.unrecoverable) {
+          unrecoverableCount++;
+        } else if (localState == PhotoBackupStatus.failed) {
+          failedBackupCount++;
+        } else if (localState == PhotoBackupStatus.backedUp) {
+          backedUpCount++;
+        } else {
+          pendingBackupCount++;
+        }
       } else {
-        pendingBackupCount++;
+        final state = row?.state;
+        if (state == PhotoBackupStatus.unrecoverable) {
+          unrecoverableCount++;
+        } else if (state == PhotoBackupStatus.failed) {
+          failedBackupCount++;
+        } else if (state == PhotoBackupStatus.backedUp && hasCloud) {
+          backedUpCount++;
+        } else {
+          pendingBackupCount++;
+        }
       }
     }
 
