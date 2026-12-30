@@ -80,6 +80,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | File | Subject | Approx. cases |
 |---|---|---|
 | `test/android/data_extraction_rules_test.dart` | Android backup configuration as the backup agent parses it: `allowBackup` off, every domain excluded from both cloud backup and Android 12+ device transfer, nothing included | 2 |
+| `test/backup/fresh_device_restore_test.dart` | Synthetic fresh-device photo backup & restore suite: full-size JPEG SHA-256 restore (not thumbnail) with regenerated encrypted thumbnails and identical Piece/Photo/Glaze/Tag/cover/sortOrder/dateTaken links; interrupted upload crash recovery (`uploading` -> `pending`), exponential backoff (`nextRetryAt`), and resume backfill; create-only `storage.rules` (`size > 100`), JPEG SOI/EOI validation rejecting corrupt non-JPEG bytes, `getMetadata()` adoption without overwrite, healing, `unrecoverable` state without wedging `lastSyncedAt`, and zero-photo pull orphan sweep guard; 30-day Recently Deleted Trash restore, permanent purge, 30-day expiry (active items never expire), and `deleteLocalData` cleanup | 4 |
 | `test/database/materials_dao_junction_test.dart` | Clay/Glaze/Tag junction-table DAOs | 15 |
 | `test/database/photos_dao_test.dart` | `PhotosDao` sort ordering, `getNextSortOrder`, batch reorder, per-piece delete scoping | 8 |
 | `test/database/pieces_dao_test.dart` | `PiecesDao` archived filter, search matching, stream re-emission, CRUD, `getUntitledPieceTitles` | 12 |
@@ -145,6 +146,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | `test/features/settings/settings_sync_tile_test.dart` | Sync tile against the real notifier, service and queue: durable work awaiting server acknowledgement is a non-spinning “N changes waiting to back up” state; an authoritative unavailable result adds “No connection to the server” without quoting SDK text; slow work is not mislabeled offline; delivered work disappears while the authoritative pull runs; and an unuploaded photo keeps the tile off “All data backed up” |
 | `test/features/settings/settings_support_section_test.dart` | Support section offers feedback only: no donation link, tip jar, or outside page (Ko-fi removed app-wide, 2026-08-18 ruling) |
 | `test/features/settings/transfer_passphrase_sheet_test.dart` | Set/change/remove transfer passphrase: validation, file written with this device's key, flag and toasts |
+| `test/features/trash/recently_deleted_screen_test.dart` | Recently Deleted screen: empty state, 30-day retention explanation (only deleted items expire; active items never expire), Restore, Delete Permanently confirmation, and Empty Trash confirmation |
 | `test/widgets/splash_overlay_test.dart` | Splash animation completion gating |
 | `test/widgets/stage_badge_test.dart` | Per-stage label text, tint and text colour (one case per `PieceStage`) |
 | `test/widgets/tag_chip_test.dart` | Hash prefix, custom colour, stable palette pick for uncoloured tags, width cap |

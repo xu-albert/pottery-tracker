@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n/app_localizations.dart';
 import 'core/theme/app_theme.dart';
+import 'providers/auth_provider.dart';
 import 'providers/database_provider.dart';
 import 'providers/orphan_photo_sweeper_provider.dart';
 import 'providers/photo_paths_provider.dart';
@@ -39,7 +40,15 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_retryPendingOrphanSweep());
+      unawaited(_retryPendingPhotoUploads());
     }
+  }
+
+  Future<void> _retryPendingPhotoUploads() async {
+    if (!mounted || ref.read(deviceLockedProvider)) return;
+    final auth = ref.read(authProvider);
+    if (!auth.isSignedIn) return;
+    await ref.read(syncStateProvider.notifier).retryPendingPhotoUploads();
   }
 
   Future<void> _retryPendingOrphanSweep() async {

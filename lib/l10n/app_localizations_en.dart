@@ -791,4 +791,179 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remove => 'Remove';
+
+  @override
+  String get backupAndRecovery => 'Backup & Recovery';
+
+  @override
+  String photosBackedUpCount(int backedUp, int total) {
+    return '$backedUp of $total photos backed up';
+  }
+
+  @override
+  String backupLastVerified(String date) {
+    return 'Last verified $date';
+  }
+
+  @override
+  String backupFailedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count photos failed to back up',
+      one: '1 photo failed to back up',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String backupUnrecoverableCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count photos unreadable on this device',
+      one: '1 photo unreadable on this device',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String backupFailureReason(String code) {
+    return 'Last error: $code';
+  }
+
+  @override
+  String get verifyAndBackUpAll => 'Verify & Back Up All';
+
+  @override
+  String get recentlyDeleted => 'Recently Deleted';
+
+  @override
+  String recentlyDeletedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count items',
+      one: '1 item',
+      zero: 'Empty',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get recentlyDeletedEmpty => 'Nothing in Recently Deleted';
+
+  @override
+  String get recentlyDeletedExplanation =>
+      'Only items you delete are kept here for 30 days before permanent removal. Active pieces and photos never expire.';
+
+  @override
+  String recentlyDeletedDaysLeft(int days) {
+    String _temp0 = intl.Intl.pluralLogic(
+      days,
+      locale: localeName,
+      other: '$days days left',
+      one: '1 day left',
+      zero: 'Expires today',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get restore => 'Restore';
+
+  @override
+  String get deletePermanently => 'Delete Permanently';
+
+  @override
+  String get emptyTrash => 'Empty Trash';
+
+  @override
+  String get emptyTrashConfirmTitle => 'Empty Recently Deleted?';
+
+  @override
+  String get emptyTrashConfirmMessage =>
+      'Every item in Recently Deleted will be permanently removed from this device and the cloud. This cannot be undone.';
+
+  @override
+  String get deletePermanentlyConfirmTitle => 'Delete permanently?';
+
+  @override
+  String get deletePermanentlyConfirmMessage =>
+      'This item will be permanently removed from this device and the cloud. This cannot be undone.';
+
+  @override
+  String get itemMovedToTrash => 'Moved to Recently Deleted for 30 days';
+
+  @override
+  String get itemRestored => 'Restored to your journal';
+
+  @override
+  String get trashEmptied => 'Recently Deleted emptied';
+
+  @override
+  String get bannerSignedOutMessage =>
+      'Cloud backup paused — sign in to keep backing up your photos.';
+
+  @override
+  String get bannerSignInAction => 'Sign In';
+
+  @override
+  String bannerFailedUploadsMessage(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count photos couldn\'t back up',
+      one: '1 photo couldn\'t back up',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String bannerUnrecoverableMessage(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count photos are unreadable on this device',
+      one: '1 photo is unreadable on this device',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get bannerRetryAction => 'Retry';
+
+  @override
+  String get bannerDetailsAction => 'Details';
+
+  @override
+  String get bannerLocalOnlyMessage =>
+      'Photos are stored on this phone only. Sign in to enable cloud backup.';
+
+  @override
+  String get bannerBackupSetupAction => 'Set Up';
+
+  @override
+  String get bannerZeroPhotoPullMessage =>
+      'Cloud returned no photos. Local photo files were kept safe instead of being removed.';
+
+  @override
+  String signOutUnbackedUpPhotos(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count photos not backed up yet',
+      one: '1 photo not backed up yet',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get photoStatusPending => 'Waiting to back up';
+
+  @override
+  String get photoStatusFailed => 'Backup failed';
+
+  @override
+  String get photoStatusUnrecoverable => 'Photo unreadable';
 }

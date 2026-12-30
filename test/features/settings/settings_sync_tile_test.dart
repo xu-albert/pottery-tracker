@@ -320,5 +320,76 @@ void main() {
       expect(find.text('Syncing...'), findsOneWidget);
       expect(find.textContaining('waiting to back up'), findsNothing);
     });
+
+    testWidgets(
+      'Backup & Recovery never shows All data backed up while active photos '
+      'are unverified or failed, and shows exact verified count and Recently Deleted',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        when(
+          () => syncService.pullChangedSince(any()),
+        ).thenAnswer((_) async {});
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith(
+                (ref) => _FakeAuthNotifier(
+                  const AuthState(
+                    status: AuthStatus.authenticated,
+                    uid: 'user-a',
+                    displayName: 'A',
+                  ),
+                ),
+              ),
+              authServiceProvider.overrideWithValue(_FakeAuthService()),
+              syncServiceProvider.overrideWithValue(syncService),
+              syncQueueProvider.overrideWithValue(queue),
+              photoBackupSummaryProvider.overrideWith(
+                (ref) => Stream.value(
+                  const PhotoBackupSummary(
+                    totalPhotos: 5,
+                    backedUpCount: 3,
+                    failedCount: 1,
+                    unrecoverableCount: 1,
+                    latestErrorCode: 'unavailable',
+                  ),
+                ),
+              ),
+              trashedItemCountProvider.overrideWith((ref) => Stream.value(2)),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('en')],
+              home: SettingsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Backup & Recovery'), findsOneWidget);
+        expect(find.text('All data backed up'), findsNothing);
+        expect(find.text('3 of 5 photos backed up'), findsOneWidget);
+        expect(
+          find.textContaining('1 photo failed to back up'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('1 photo unreadable on this device'),
+          findsOneWidget,
+        );
+        expect(find.text('Verify & Back Up All'), findsOneWidget);
+        expect(find.text('Recently Deleted'), findsOneWidget);
+        expect(find.text('2 items'), findsOneWidget);
+      },
+    );
   });
 }

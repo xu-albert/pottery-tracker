@@ -14,13 +14,13 @@ service firebase.storage {
     }
 
     // Uploads only at the one path the app writes
-    // (SyncService.photoStoragePath), as a JPEG under 10 MiB. The app's
-    // re-encodes produce well under that; the cap only stops a client using
-    // the shared Spark quota for anything else.
+    // (SyncService.photoStoragePath), create-only (immutable: blocks overwrite
+    // bugs), as a non-empty JPEG (> 100 B and under 10 MiB).
     match /users/{userId}/photos/{pieceId}/{photoFile} {
-      allow create, update: if isOwner(userId)
+      allow create: if isOwner(userId)
         && photoFile.matches('[^/]+[.]jpg')
         && request.resource.contentType == 'image/jpeg'
+        && request.resource.size > 100
         && request.resource.size < 10 * 1024 * 1024;
     }
 

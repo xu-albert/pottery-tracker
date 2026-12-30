@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../database/daos/photo_backup_dao.dart';
+import '../database/daos/trash_dao.dart';
 import '../database/database.dart';
 import '../database/transfer_key_backup.dart';
 import '../widgets/encrypted_file_image.dart';
@@ -148,6 +150,49 @@ class SyncService {
     this._orphanSweeper,
     this._photoEncryption,
   ) : _trigger = trigger ?? SyncTrigger(_queue);
+
+  /// Exponential backoff schedule for failed photo uploads:
+  /// 2s, 8s, 30s, 2m, 10m (capped at 10m).
+  static const List<Duration> photoRetryBackoff = [
+    Duration(seconds: 2),
+    Duration(seconds: 8),
+    Duration(seconds: 30),
+    Duration(minutes: 2),
+    Duration(minutes: 10),
+  ];
+
+  /// Computes the next retry delay for a 1-based [attemptCount].
+  static Duration retryDelayForAttempt(int attemptCount) {
+    final index = (attemptCount - 1).clamp(0, photoRetryBackoff.length - 1);
+    return photoRetryBackoff[index];
+  }
+
+  /// Resets any `uploading` backup rows left behind by a crash or killed
+  /// process back to `pending` so launch/resume backfill picks them up.
+  Future<int> resetInterruptedUploads() =>
+      _db.photoBackupDao.resetUploadingToPending();
+
+  /// Returns true when `Documents/photos/` currently holds at least one `.jpg`
+  /// file on disk. Used by the zero-photo Firestore pull guard so a post-sync
+  /// orphan sweep never wipes local photos when Firestore returns zero rows.
+  Future<bool> hasLocalPhotoFiles() async {
+    final paths = await _resolvePhotoPaths();
+    final docsPath = paths.documentsPath;
+    if (docsPath == null || docsPath.isEmpty) return false;
+    final photosDir = Directory('$docsPath/photos');
+    if (!photosDir.existsSync()) return false;
+    try {
+      for (final entry in photosDir.listSync(followLinks: false)) {
+        if (entry is! Directory) continue;
+        for (final child in entry.listSync(followLinks: false)) {
+          if (child is File && child.path.endsWith('.jpg')) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
 
   Future<PhotoPaths> _resolvePhotoPaths() async {
     if (_photoPaths != null && _photoPaths.documentsPath != null) {
@@ -302,6 +347,9 @@ class SyncService {
       await _db.delete(_db.pieceTags).go();
       await _db.delete(_db.pieceGlazes).go();
       await _db.delete(_db.deletedJunctions).go();
+      await _db.delete(_db.photoBackupStates).go();
+      await _db.delete(_db.photoTrash).go();
+      await _db.delete(_db.pieceTrash).go();
       await _db.delete(_db.photos).go();
       await _db.delete(_db.pieces).go();
       await _db.delete(_db.clayOptions).go();
@@ -587,6 +635,7 @@ class SyncService {
   }) async {
     final piece = await _db.piecesDao.getPieceById(pieceId);
     if (piece == null) return;
+    final trashEntry = await _db.trashDao.getPieceTrashEntry(pieceId);
     final doc = _col(uid, 'pieces').doc(pieceId);
     final data = {
       'title': piece.title,
@@ -597,6 +646,12 @@ class SyncService {
       'isArchived': piece.isArchived,
       'displayDate': piece.displayDate != null
           ? Timestamp.fromDate(piece.displayDate!)
+          : null,
+      'trashedAt': trashEntry != null
+          ? Timestamp.fromDate(trashEntry.trashedAt)
+          : null,
+      'trashExpiresAt': trashEntry != null
+          ? Timestamp.fromDate(trashEntry.expiresAt)
           : null,
       'createdAt': Timestamp.fromDate(piece.createdAt),
       // Server time, like every other collection, never this device's edit
@@ -629,7 +684,11 @@ class SyncService {
     await doc.set(data, SetOptions(merge: true));
   }
 
-  Map<String, Object> _photoDocData(Photo photo, {String? cloudUrl}) => {
+  Map<String, Object?> _photoDocData(
+    Photo photo, {
+    String? cloudUrl,
+    PhotoTrashData? trashEntry,
+  }) => {
     'pieceId': photo.pieceId,
     // Only [uploadPhotoFile] publishes a URL, and once published it is final.
     // A device that has not learned it yet must not write its null over it.
@@ -637,16 +696,27 @@ class SyncService {
     'dateTaken': Timestamp.fromDate(photo.dateTaken),
     'createdAt': Timestamp.fromDate(photo.createdAt),
     'sortOrder': photo.sortOrder,
+    'trashedAt': trashEntry != null
+        ? Timestamp.fromDate(trashEntry.trashedAt)
+        : null,
+    'trashExpiresAt': trashEntry != null
+        ? Timestamp.fromDate(trashEntry.expiresAt)
+        : null,
     'updatedAt': FieldValue.serverTimestamp(),
   };
 
   Future<void> pushPhoto(String uid, String photoId) async {
     final photo = await _db.photosDao.getPhotoById(photoId);
     if (photo == null) return;
+    final trashEntry = await _db.trashDao.getPhotoTrashEntry(photoId);
     await _col(uid, 'photos')
         .doc(photoId)
         .set(
-          _photoDocData(photo, cloudUrl: photo.cloudUrl),
+          _photoDocData(
+            photo,
+            cloudUrl: photo.cloudUrl,
+            trashEntry: trashEntry,
+          ),
           SetOptions(merge: true),
         );
   }
@@ -673,38 +743,52 @@ class SyncService {
     }
   }
 
-  /// Uploads the photo's file unless its row already records where it is. A
-  /// photo's file never changes once taken, so that URL is final. A photo
-  /// deleted while its file was uploading gets that file deleted again, since
-  /// its piece's deletion may already have looked for it, and no URL.
-  ///
-  /// Publishes `cloudUrl` with `update()` first so an existing remote doc keeps
-  /// any newer remote `dateTaken` or `sortOrder`. If the remote photo doc does
-  /// not exist yet (`not-found`), creates it with full local metadata so the
-  /// upload converges instead of re-uploading the JPEG on every subsequent sync.
-  Future<void> uploadPhotoFile(String uid, String photoId) async {
-    final photo = await _db.photosDao.getPhotoById(photoId);
-    if (photo == null || photo.cloudUrl != null) return;
-    final paths = await _resolvePhotoPaths();
-    final file = paths.resolveMainFile(photo);
-    if (!_photoEncryption.canReadFileSync(file)) return;
-
-    final ref = _storage.ref(photoStoragePath(uid, photo.pieceId, photoId));
-    // Decrypt in memory so Cloud Storage receives standard JPEG bytes while
-    // local files stay encrypted at rest.
-    final plainBytes = await _photoEncryption.readPhotoBytes(file);
-    if (plainBytes.isEmpty) return;
-    await ref.putData(plainBytes, SettableMetadata(contentType: 'image/jpeg'));
-    if (await _db.photosDao.getPhotoById(photoId) == null) {
-      await _cleanupOrphanUploadedPhoto(ref);
-      return;
+  static String _sanitizeErrorCode(Object error) {
+    if (error is FirebaseException && error.code.isNotEmpty) {
+      return error.code;
     }
-    final url = await ref.getDownloadURL();
+    if (error is PhotoDecryptionException) return 'decryption_failed';
+    if (error is TimeoutException) return 'timeout';
+    if (error is SocketException) return 'network_error';
+    return error.runtimeType.toString();
+  }
 
-    // A file is backed up only once its remote metadata can locate it.
-    // Keep the local row pending if publishing the URL fails.
-    // updatedAt moves with it, so devices that already pulled this photo
-    // without a URL select it again on their next incremental pull.
+  /// Probes Cloud Storage metadata for [ref] without downloading photo bytes.
+  /// Returns `FullMetadata` when a valid object (`size > 100`) exists, or null
+  /// when the object does not exist or is empty/corrupt.
+  Future<FullMetadata?> _probeValidRemoteObject(Reference ref) async {
+    try {
+      final meta = await ref.getMetadata();
+      final size = meta.size;
+      if (size == null || size > 100) {
+        return meta;
+      }
+      return null;
+    } on FirebaseException catch (e) {
+      if (e.code == 'object-not-found') return null;
+      rethrow;
+    } on UnimplementedError {
+      return null;
+    } on NoSuchMethodError {
+      return null;
+    } on TypeError {
+      // firebase_storage_mocks throws TypeError (null check) from getMetadata()
+      // when an object is absent from MockFirebaseStorage.
+      return null;
+    }
+  }
+
+  /// Publishes [url] to Firestore `photos/{photoId}` (creating the doc if
+  /// missing) and updates the local row + `photo_backup_states` as `backed_up`.
+  Future<void> _publishCloudUrlAndMarkBackedUp(
+    String uid,
+    String photoId,
+    Reference ref,
+    String url, {
+    required String? contentSha256,
+    required DateTime now,
+    bool cleanupOnDeleted = false,
+  }) async {
     final doc = _col(uid, 'photos').doc(photoId);
     try {
       await doc.update({
@@ -715,20 +799,343 @@ class SyncService {
       if (e.code != 'not-found') rethrow;
       final current = await _db.photosDao.getPhotoById(photoId);
       if (current == null) {
-        await _cleanupOrphanUploadedPhoto(ref);
+        if (cleanupOnDeleted) await _cleanupOrphanUploadedPhoto(ref);
         return;
       }
+      final trashEntry = await _db.trashDao.getPhotoTrashEntry(photoId);
       await doc.set(
-        _photoDocData(current, cloudUrl: url),
+        _photoDocData(current, cloudUrl: url, trashEntry: trashEntry),
         SetOptions(merge: true),
       );
     }
     if (await _db.photosDao.getPhotoById(photoId) == null) {
-      await _cleanupOrphanUploadedPhoto(ref);
+      if (cleanupOnDeleted) await _cleanupOrphanUploadedPhoto(ref);
       return;
     }
     await _db.photosDao.updatePhoto(
       PhotosCompanion(id: Value(photoId), cloudUrl: Value(url)),
+    );
+    await _db.photoBackupDao.upsertState(
+      PhotoBackupStatesCompanion(
+        photoId: Value(photoId),
+        contentSha256: contentSha256 != null
+            ? Value(contentSha256)
+            : const Value.absent(),
+        state: const Value(PhotoBackupStatus.backedUp),
+        attemptCount: const Value(0),
+        nextRetryAt: const Value(null),
+        lastErrorCode: const Value(null),
+        lastVerifiedAt: Value(now),
+      ),
+    );
+  }
+
+  /// Uploads the photo's file unless its row already records where it is. A
+  /// photo's file never changes once taken, so that URL is final.
+  ///
+  /// Integrity & immutability invariants:
+  /// 1. Local bytes must decrypt cleanly and pass JPEG SOI/EOI validation
+  ///    (`0xFF 0xD8` ... `0xFF 0xD9`, `> 100` bytes). If the local file is
+  ///    unreadable or corrupt, healing from Cloud Storage is attempted first;
+  ///    if absent in Cloud Storage, the row is marked `unrecoverable` so it
+  ///    surfaces honestly without looping `PhotoDecryptionException` or
+  ///    wedging `lastSyncedAt`.
+  /// 2. Probes `getMetadata()` before uploading so an existing valid object is
+  ///    adopted without overwriting (matching create-only `storage.rules`).
+  /// 3. Uploads with `image/jpeg` and `customMetadata: {'sha256': ...}` and
+  ///    records persistent `photo_backup_states` (`uploading` -> `backed_up`
+  ///    or `failed` with exponential backoff `nextRetryAt`).
+  Future<void> uploadPhotoFile(String uid, String photoId) =>
+      _uploadPhotoFileInternal(uid, photoId);
+
+  Future<void> _uploadPhotoFileInternal(
+    String uid,
+    String photoId, {
+    DateTime? now,
+    String? precomputedSha256,
+  }) async {
+    final ts = now ?? DateTime.now();
+    final photo = await _db.photosDao.getPhotoById(photoId);
+    if (photo == null) return;
+    if (photo.cloudUrl != null) {
+      final existingState = await _db.photoBackupDao.getState(photoId);
+      if (existingState == null ||
+          existingState.state != PhotoBackupStatus.backedUp) {
+        await _db.photoBackupDao.upsertState(
+          PhotoBackupStatesCompanion(
+            photoId: Value(photoId),
+            contentSha256: precomputedSha256 != null
+                ? Value(precomputedSha256)
+                : const Value.absent(),
+            state: const Value(PhotoBackupStatus.backedUp),
+            attemptCount: const Value(0),
+            nextRetryAt: const Value(null),
+            lastErrorCode: const Value(null),
+            lastVerifiedAt: Value(ts),
+          ),
+        );
+      }
+      return;
+    }
+
+    final existingState = await _db.photoBackupDao.getState(photoId);
+    final priorAttempts = existingState?.attemptCount ?? 0;
+
+    final paths = await _resolvePhotoPaths();
+    final file = paths.resolveMainFile(photo);
+    final ref = _storage.ref(photoStoragePath(uid, photo.pieceId, photoId));
+
+    // Read and validate local JPEG bytes first. If unreadable or corrupt, try
+    // healing from Cloud Storage before giving up as unrecoverable.
+    Uint8List? plainBytes;
+    if (_photoEncryption.canReadFileSync(file)) {
+      try {
+        final candidate = await _photoEncryption.readPhotoBytes(file);
+        if (PhotoEncryptionService.isValidJpegBytes(candidate)) {
+          plainBytes = candidate;
+        }
+      } catch (_) {
+        plainBytes = null;
+      }
+    }
+
+    if (plainBytes == null) {
+      // Attempt to heal from Cloud Storage before marking unrecoverable.
+      final remoteMeta = await _probeValidRemoteObject(ref);
+      if (remoteMeta != null) {
+        await _downloadPhoto(uid, photo, paths);
+        final healedPhoto = await _db.photosDao.getPhotoById(photoId);
+        if (healedPhoto != null &&
+            _photoEncryption.canReadFileSync(
+              paths.resolveMainFile(healedPhoto),
+            )) {
+          final healedBytes = await _photoEncryption.readPhotoBytes(
+            paths.resolveMainFile(healedPhoto),
+          );
+          if (PhotoEncryptionService.isValidJpegBytes(healedBytes)) {
+            final digest = sha256.convert(healedBytes).toString();
+            final url = healedPhoto.cloudUrl ?? await ref.getDownloadURL();
+            await _publishCloudUrlAndMarkBackedUp(
+              uid,
+              photoId,
+              ref,
+              url,
+              contentSha256: digest,
+              now: ts,
+            );
+            return;
+          }
+        }
+      }
+      // Unreadable locally and absent (or invalid) in Cloud Storage: mark
+      // unrecoverable so it never loops PhotoDecryptionException or wedges
+      // lastSyncedAt.
+      await _db.photoBackupDao.upsertState(
+        PhotoBackupStatesCompanion(
+          photoId: Value(photoId),
+          state: const Value(PhotoBackupStatus.unrecoverable),
+          nextRetryAt: const Value(null),
+          lastErrorCode: const Value('unreadable_no_cloud_copy'),
+        ),
+      );
+      return;
+    }
+
+    final contentSha256 =
+        precomputedSha256 ?? sha256.convert(plainBytes).toString();
+
+    await _db.photoBackupDao.upsertState(
+      PhotoBackupStatesCompanion(
+        photoId: Value(photoId),
+        contentSha256: Value(contentSha256),
+        state: const Value(PhotoBackupStatus.uploading),
+        attemptCount: Value(priorAttempts),
+      ),
+    );
+
+    try {
+      // Probe getMetadata() before upload: if a valid object already exists,
+      // adopt its download URL without overwriting (create-only rules).
+      final existingRemote = await _probeValidRemoteObject(ref);
+      String url;
+      var uploadedFresh = false;
+      if (existingRemote != null) {
+        url = await ref.getDownloadURL();
+      } else {
+        await ref.putData(
+          plainBytes,
+          SettableMetadata(
+            contentType: 'image/jpeg',
+            customMetadata: {'sha256': contentSha256},
+          ),
+        );
+        uploadedFresh = true;
+        if (await _db.photosDao.getPhotoById(photoId) == null) {
+          await _cleanupOrphanUploadedPhoto(ref);
+          await _db.photoBackupDao.deleteState(photoId);
+          return;
+        }
+        url = await ref.getDownloadURL();
+      }
+
+      await _publishCloudUrlAndMarkBackedUp(
+        uid,
+        photoId,
+        ref,
+        url,
+        contentSha256: contentSha256,
+        now: ts,
+        cleanupOnDeleted: uploadedFresh,
+      );
+    } catch (e) {
+      final nextAttempts = priorAttempts + 1;
+      final retryAt = ts.add(retryDelayForAttempt(nextAttempts));
+      await _db.photoBackupDao.upsertState(
+        PhotoBackupStatesCompanion(
+          photoId: Value(photoId),
+          contentSha256: Value(contentSha256),
+          state: const Value(PhotoBackupStatus.failed),
+          attemptCount: Value(nextAttempts),
+          nextRetryAt: Value(retryAt),
+          lastErrorCode: Value(_sanitizeErrorCode(e)),
+        ),
+      );
+      rethrow;
+    }
+  }
+
+  /// Non-blocking backfill and verification pass across all local photo rows:
+  /// resets interrupted `uploading` rows, validates local JPEGs and computes
+  /// SHA-256 off the UI isolate, probes remote existence with zero-egress
+  /// `getMetadata()`, uploads missing blobs, heals unreadable files, and
+  /// marks each photo `backed_up`, `failed`, or `unrecoverable`.
+  Future<({int verified, int uploaded, int failed, int unrecoverable})>
+  runPhotoBackupBackfill(
+    String uid, {
+    bool forceRetry = false,
+    DateTime? now,
+    bool Function()? canContinue,
+  }) async {
+    final ts = now ?? DateTime.now();
+    await resetInterruptedUploads();
+    if (canContinue != null && !canContinue()) {
+      return (verified: 0, uploaded: 0, failed: 0, unrecoverable: 0);
+    }
+
+    final paths = await _resolvePhotoPaths();
+    final photos = await _db.photosDao.getAllPhotos(includeTrashed: true);
+    if (photos.isEmpty) {
+      return (verified: 0, uploaded: 0, failed: 0, unrecoverable: 0);
+    }
+
+    final states = {
+      for (final s in await _db.photoBackupDao.getAllStates()) s.photoId: s,
+    };
+    final mainFiles = [for (final p in photos) paths.resolveMainFile(p)];
+    final inspections = await _photoEncryption.inspectPhotoFiles(mainFiles);
+
+    var verified = 0;
+    var uploaded = 0;
+    var failed = 0;
+    var unrecoverable = 0;
+
+    for (var i = 0; i < photos.length; i++) {
+      if (canContinue != null && !canContinue()) break;
+      final photo = photos[i];
+      final inspection = inspections[i];
+      final state = states[photo.id];
+
+      // Skip already-verified photos unless a manual Verify & Back Up All was
+      // requested.
+      if (!forceRetry &&
+          photo.cloudUrl != null &&
+          state?.state == PhotoBackupStatus.backedUp &&
+          state?.lastVerifiedAt != null) {
+        verified++;
+        continue;
+      }
+
+      // Skip failed photos whose exponential backoff window has not elapsed
+      // yet unless forceRetry is requested.
+      if (!forceRetry &&
+          state?.state == PhotoBackupStatus.failed &&
+          state?.nextRetryAt != null &&
+          state!.nextRetryAt!.isAfter(ts)) {
+        failed++;
+        continue;
+      }
+
+      final ref = _storage.ref(photoStoragePath(uid, photo.pieceId, photo.id));
+
+      if (photo.cloudUrl != null) {
+        try {
+          final meta = await _probeValidRemoteObject(ref);
+          if (meta != null) {
+            await _publishCloudUrlAndMarkBackedUp(
+              uid,
+              photo.id,
+              ref,
+              photo.cloudUrl!,
+              contentSha256: inspection.contentSha256,
+              now: ts,
+            );
+            verified++;
+            continue;
+          }
+          // Remote object disappeared despite cloudUrl: clear stale URL so we
+          // re-upload if local JPEG is valid or mark unrecoverable otherwise.
+          await _db.photosDao.updatePhoto(
+            PhotosCompanion(id: Value(photo.id), cloudUrl: const Value(null)),
+          );
+        } catch (e) {
+          final nextAttempts = (state?.attemptCount ?? 0) + 1;
+          await _db.photoBackupDao.upsertState(
+            PhotoBackupStatesCompanion(
+              photoId: Value(photo.id),
+              contentSha256: inspection.contentSha256 != null
+                  ? Value(inspection.contentSha256)
+                  : const Value.absent(),
+              state: const Value(PhotoBackupStatus.failed),
+              attemptCount: Value(nextAttempts),
+              nextRetryAt: Value(ts.add(retryDelayForAttempt(nextAttempts))),
+              lastErrorCode: Value(_sanitizeErrorCode(e)),
+            ),
+          );
+          failed++;
+          continue;
+        }
+      }
+
+      // Ensure parent piece doc exists in Firestore before publishing photo.
+      if (inspection.validJpeg) {
+        try {
+          await pushPiece(uid, photo.pieceId);
+        } catch (_) {}
+      }
+
+      try {
+        await _uploadPhotoFileInternal(
+          uid,
+          photo.id,
+          now: ts,
+          precomputedSha256: inspection.contentSha256,
+        );
+        final updated = await _db.photoBackupDao.getState(photo.id);
+        if (updated?.state == PhotoBackupStatus.backedUp) {
+          uploaded++;
+        } else if (updated?.state == PhotoBackupStatus.unrecoverable) {
+          unrecoverable++;
+        }
+      } catch (_) {
+        failed++;
+      }
+    }
+
+    return (
+      verified: verified,
+      uploaded: uploaded,
+      failed: failed,
+      unrecoverable: unrecoverable,
     );
   }
 
@@ -1535,9 +1942,20 @@ class SyncService {
   Future<void> _handleRemoteDeletion(String collection, String docId) async {
     switch (collection) {
       case 'pieces':
+        final photos = await _db.photosDao.getPhotosForPiece(
+          docId,
+          includeTrashed: true,
+        );
+        await _db.photoBackupDao.deleteStatesForPhotos([
+          for (final p in photos) p.id,
+        ]);
+        await _db.trashDao.restorePiece(docId);
+        await _db.trashDao.restorePhotosForPiece(docId);
         await _db.photosDao.deletePhotosForPiece(docId);
         await _db.piecesDao.deletePiece(docId);
       case 'photos':
+        await _db.photoBackupDao.deleteState(docId);
+        await _db.trashDao.restorePhoto(docId);
         await _db.photosDao.deletePhoto(docId);
       case 'clays':
         await _db.materialsDao.deleteClay(docId);
@@ -1551,6 +1969,46 @@ class SyncService {
   // ════════════════════════════════════════════
   // Entity insert/update from remote
   // ════════════════════════════════════════════
+
+  Future<void> _applyRemotePieceTrash(
+    String pieceId,
+    Map<String, dynamic> data,
+  ) async {
+    final trashedAt = (data['trashedAt'] as Timestamp?)?.toDate();
+    if (trashedAt != null) {
+      final expiresAt =
+          (data['trashExpiresAt'] as Timestamp?)?.toDate() ??
+          trashedAt.add(TrashDao.retentionPeriod);
+      await _db.trashDao.trashPiece(
+        pieceId,
+        trashedAt: trashedAt,
+        expiresAt: expiresAt,
+      );
+    } else if (data.containsKey('trashedAt')) {
+      await _db.trashDao.restorePiece(pieceId);
+    }
+  }
+
+  Future<void> _applyRemotePhotoTrash(
+    String photoId,
+    String pieceId,
+    Map<String, dynamic> data,
+  ) async {
+    final trashedAt = (data['trashedAt'] as Timestamp?)?.toDate();
+    if (trashedAt != null) {
+      final expiresAt =
+          (data['trashExpiresAt'] as Timestamp?)?.toDate() ??
+          trashedAt.add(TrashDao.retentionPeriod);
+      await _db.trashDao.trashPhoto(
+        photoId,
+        pieceId,
+        trashedAt: trashedAt,
+        expiresAt: expiresAt,
+      );
+    } else if (data.containsKey('trashedAt')) {
+      await _db.trashDao.restorePhoto(photoId);
+    }
+  }
 
   Future<void> _insertPieceFromRemote(
     QueryDocumentSnapshot doc,
@@ -1572,6 +2030,7 @@ class SyncService {
         updatedAt: Value(updatedAt),
       ),
     );
+    await _applyRemotePieceTrash(doc.id, d);
   }
 
   Future<void> _updatePieceFromRemote(
@@ -1593,6 +2052,7 @@ class SyncService {
         updatedAt: Value(updatedAt),
       ),
     );
+    await _applyRemotePieceTrash(doc.id, d);
   }
 
   Future<void> _insertPhotoFromRemote(QueryDocumentSnapshot doc) async {
@@ -1618,11 +2078,22 @@ class SyncService {
         sortOrder: Value(d['sortOrder'] as int? ?? 0),
       ),
     );
+    await _applyRemotePhotoTrash(doc.id, pieceId, d);
+    if (cloudUrl != null) {
+      await _db.photoBackupDao.upsertState(
+        PhotoBackupStatesCompanion(
+          photoId: Value(doc.id),
+          state: const Value(PhotoBackupStatus.backedUp),
+          lastVerifiedAt: Value(DateTime.now()),
+        ),
+      );
+    }
   }
 
   Future<void> _updatePhotoFromRemote(QueryDocumentSnapshot doc) async {
     final d = doc.data() as Map<String, dynamic>;
     final cloudUrl = d['cloudUrl'] as String?;
+    final pieceId = d['pieceId'] as String?;
     final dateTaken = (d['dateTaken'] as Timestamp?)?.toDate();
     await _db.photosDao.updatePhoto(
       PhotosCompanion(
@@ -1636,6 +2107,18 @@ class SyncService {
         sortOrder: Value(d['sortOrder'] as int? ?? 0),
       ),
     );
+    if (pieceId != null) {
+      await _applyRemotePhotoTrash(doc.id, pieceId, d);
+    }
+    if (cloudUrl != null) {
+      await _db.photoBackupDao.upsertState(
+        PhotoBackupStatesCompanion(
+          photoId: Value(doc.id),
+          state: const Value(PhotoBackupStatus.backedUp),
+          lastVerifiedAt: Value(DateTime.now()),
+        ),
+      );
+    }
   }
 
   Future<void> _insertClayFromRemote(QueryDocumentSnapshot doc) async {
@@ -1736,14 +2219,20 @@ class SyncService {
   // ════════════════════════════════════════════
 
   /// Durable upload work, including files whose queue attempt already ended.
-  /// Remote-only photos have no local file to upload, so they are excluded.
-  /// `SyncNotifier.syncNow` retries each of these through its push lanes.
+  /// Remote-only photos have no local file to upload, and photos already
+  /// classified as `unrecoverable` (unreadable locally and absent in Cloud
+  /// Storage) are excluded so they surface honestly without looping forever
+  /// or wedging `lastSyncedAt`.
   Future<Set<String>> pendingPhotoUploadIds() async {
     final paths = await _resolvePhotoPaths();
     final photos = await _db.select(_db.photos).get();
+    final states = {
+      for (final s in await _db.photoBackupDao.getAllStates()) s.photoId: s,
+    };
     return {
       for (final photo in photos)
         if (photo.cloudUrl == null &&
+            states[photo.id]?.state != PhotoBackupStatus.unrecoverable &&
             _photoEncryption.canReadFileSync(paths.resolveMainFile(photo)))
           photo.id,
     };

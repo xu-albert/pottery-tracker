@@ -5,11 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pottery_tracker/database/daos/photo_backup_dao.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/features/piece_detail/widgets/photo_gallery.dart';
 import 'package:pottery_tracker/l10n/app_localizations.dart';
+import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/photo_encryption_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
+import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 
@@ -144,6 +147,78 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.byType(CupertinoAlertDialog), findsNothing);
         expect(deleted, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'renders per-photo pending, failed, and unrecoverable badges when signed '
+      'in and omits badge for backed_up photos',
+      (tester) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith(
+                (_) => AuthNotifier.withState(
+                  const AuthState(status: AuthStatus.authenticated, uid: 'u1'),
+                ),
+              ),
+              photoBackupStatesMapProvider.overrideWith(
+                (ref) => Stream.value({
+                  'p-ok': PhotoBackupState(
+                    photoId: 'p-ok',
+                    state: PhotoBackupStatus.backedUp,
+                    attemptCount: 0,
+                  ),
+                  'p-pending': PhotoBackupState(
+                    photoId: 'p-pending',
+                    state: PhotoBackupStatus.pending,
+                    attemptCount: 0,
+                  ),
+                  'p-failed': PhotoBackupState(
+                    photoId: 'p-failed',
+                    state: PhotoBackupStatus.failed,
+                    attemptCount: 1,
+                  ),
+                  'p-dead': PhotoBackupState(
+                    photoId: 'p-dead',
+                    state: PhotoBackupStatus.unrecoverable,
+                    attemptCount: 0,
+                  ),
+                }),
+              ),
+              photoPathsProvider.overrideWithValue(
+                PhotoPaths(Directory.systemTemp.path),
+              ),
+              photoEncryptionProvider.overrideWithValue(
+                PhotoEncryptionService.passthrough(),
+              ),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: const [Locale('en')],
+              home: Scaffold(
+                body: PhotoGallery(
+                  photos: [
+                    makePhoto(id: 'p-ok', cloudUrl: 'https://example.test/ok'),
+                    makePhoto(id: 'p-pending'),
+                    makePhoto(id: 'p-failed'),
+                    makePhoto(id: 'p-dead'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byIcon(Icons.cloud_upload_outlined), findsOneWidget);
+        expect(find.byIcon(Icons.error_outline), findsOneWidget);
+        expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
       },
     );
   });

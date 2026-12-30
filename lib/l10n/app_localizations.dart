@@ -1461,6 +1461,216 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remove'**
   String get remove;
+
+  /// Settings section header for photo backup and recovery
+  ///
+  /// In en, this message translates to:
+  /// **'Backup & Recovery'**
+  String get backupAndRecovery;
+
+  /// Exact verified photo backup count in Backup & Recovery
+  ///
+  /// In en, this message translates to:
+  /// **'{backedUp} of {total} photos backed up'**
+  String photosBackedUpCount(int backedUp, int total);
+
+  /// Timestamp of last verified photo backup
+  ///
+  /// In en, this message translates to:
+  /// **'Last verified {date}'**
+  String backupLastVerified(String date);
+
+  /// Count of photos whose backup failed
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 photo failed to back up} other{{count} photos failed to back up}}'**
+  String backupFailedCount(int count);
+
+  /// Count of photos unreadable locally with no cloud copy
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 photo unreadable on this device} other{{count} photos unreadable on this device}}'**
+  String backupUnrecoverableCount(int count);
+
+  /// Sanitized failure reason code shown in Backup & Recovery
+  ///
+  /// In en, this message translates to:
+  /// **'Last error: {code}'**
+  String backupFailureReason(String code);
+
+  /// Manual action to verify and back up all photos
+  ///
+  /// In en, this message translates to:
+  /// **'Verify & Back Up All'**
+  String get verifyAndBackUpAll;
+
+  /// Recently Deleted trash screen title and Settings tile
+  ///
+  /// In en, this message translates to:
+  /// **'Recently Deleted'**
+  String get recentlyDeleted;
+
+  /// Count of items in Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{Empty} =1{1 item} other{{count} items}}'**
+  String recentlyDeletedCount(int count);
+
+  /// Empty state for Recently Deleted screen
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing in Recently Deleted'**
+  String get recentlyDeletedEmpty;
+
+  /// Explains the 30-day Recently Deleted retention rule
+  ///
+  /// In en, this message translates to:
+  /// **'Only items you delete are kept here for 30 days before permanent removal. Active pieces and photos never expire.'**
+  String get recentlyDeletedExplanation;
+
+  /// Days remaining before a trashed item expires
+  ///
+  /// In en, this message translates to:
+  /// **'{days, plural, =0{Expires today} =1{1 day left} other{{days} days left}}'**
+  String recentlyDeletedDaysLeft(int days);
+
+  /// Restore item from Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'Restore'**
+  String get restore;
+
+  /// Permanently delete a trashed item
+  ///
+  /// In en, this message translates to:
+  /// **'Delete Permanently'**
+  String get deletePermanently;
+
+  /// Permanently delete all items in Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'Empty Trash'**
+  String get emptyTrash;
+
+  /// Confirmation title before emptying Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'Empty Recently Deleted?'**
+  String get emptyTrashConfirmTitle;
+
+  /// Confirmation message before emptying Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'Every item in Recently Deleted will be permanently removed from this device and the cloud. This cannot be undone.'**
+  String get emptyTrashConfirmMessage;
+
+  /// Confirmation title before permanently deleting one trashed item
+  ///
+  /// In en, this message translates to:
+  /// **'Delete permanently?'**
+  String get deletePermanentlyConfirmTitle;
+
+  /// Confirmation message before permanently deleting one trashed item
+  ///
+  /// In en, this message translates to:
+  /// **'This item will be permanently removed from this device and the cloud. This cannot be undone.'**
+  String get deletePermanentlyConfirmMessage;
+
+  /// Toast shown when a piece or photo is moved to Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'Moved to Recently Deleted for 30 days'**
+  String get itemMovedToTrash;
+
+  /// Toast shown when a trashed item is restored
+  ///
+  /// In en, this message translates to:
+  /// **'Restored to your journal'**
+  String get itemRestored;
+
+  /// Toast shown after emptying Recently Deleted
+  ///
+  /// In en, this message translates to:
+  /// **'Recently Deleted emptied'**
+  String get trashEmptied;
+
+  /// Compact album banner when a previously signed-in user is signed out
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud backup paused — sign in to keep backing up your photos.'**
+  String get bannerSignedOutMessage;
+
+  /// Action button on signed-out album banner
+  ///
+  /// In en, this message translates to:
+  /// **'Sign In'**
+  String get bannerSignInAction;
+
+  /// Compact album banner when photo uploads failed
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 photo couldn\'t back up} other{{count} photos couldn\'t back up}}'**
+  String bannerFailedUploadsMessage(int count);
+
+  /// Compact album banner when photos are unrecoverable
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 photo is unreadable on this device} other{{count} photos are unreadable on this device}}'**
+  String bannerUnrecoverableMessage(int count);
+
+  /// Retry action on failed uploads banner
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get bannerRetryAction;
+
+  /// Details action on unrecoverable photo banner
+  ///
+  /// In en, this message translates to:
+  /// **'Details'**
+  String get bannerDetailsAction;
+
+  /// Compact album banner for local-only users
+  ///
+  /// In en, this message translates to:
+  /// **'Photos are stored on this phone only. Sign in to enable cloud backup.'**
+  String get bannerLocalOnlyMessage;
+
+  /// Action on local-only backup setup banner
+  ///
+  /// In en, this message translates to:
+  /// **'Set Up'**
+  String get bannerBackupSetupAction;
+
+  /// Warning banner when post-recovery pull returned zero remote photos
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud returned no photos. Local photo files were kept safe instead of being removed.'**
+  String get bannerZeroPhotoPullMessage;
+
+  /// Exact unbacked-up photo count shown in Sign Out & Erase confirmation
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 photo not backed up yet} other{{count} photos not backed up yet}}'**
+  String signOutUnbackedUpPhotos(int count);
+
+  /// Accessibility label for a photo waiting to back up
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to back up'**
+  String get photoStatusPending;
+
+  /// Accessibility label for a photo whose backup failed
+  ///
+  /// In en, this message translates to:
+  /// **'Backup failed'**
+  String get photoStatusFailed;
+
+  /// Accessibility label for an unrecoverable photo
+  ///
+  /// In en, this message translates to:
+  /// **'Photo unreadable'**
+  String get photoStatusUnrecoverable;
 }
 
 class _AppLocalizationsDelegate

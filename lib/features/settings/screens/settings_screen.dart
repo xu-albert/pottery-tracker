@@ -156,9 +156,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             final pending = ref.watch(
               syncStateProvider.select((s) => s.pendingCount),
             );
+            final unbackedUpPhotos = ref
+                .watch(photoBackupSummaryProvider)
+                .maybeWhen(data: (s) => s.unbackedUpCount, orElse: () => 0);
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (unbackedUpPhotos > 0) ...[
+                  Text(
+                    l10n.signOutUnbackedUpPhotos(unbackedUpPhotos),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: AppSizes.xs),
+                ],
                 if (pending > 0) ...[
                   Text(
                     l10n.signOutPendingChanges(pending),
@@ -311,6 +321,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
 
     final syncState = ref.watch(syncStateProvider);
+    final summary =
+        ref.watch(photoBackupSummaryProvider).valueOrNull ??
+        const PhotoBackupSummary();
+    final hasUnverifiedPhotos = summary.totalPhotos > 0 && !summary.allBackedUp;
 
     final pendingLabel = syncState.pendingCount > 0
         ? l10n.syncPending(syncState.pendingCount)
@@ -318,14 +332,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final IconData icon;
     final String title;
-    String? subtitle;
+    final subtitleLines = <String>[];
     Widget? trailing;
 
     switch (syncState.status) {
       case SyncStatus.syncing:
         icon = Icons.cloud_sync;
         title = l10n.syncSyncing;
-        subtitle = pendingLabel;
+        if (pendingLabel != null) subtitleLines.add(pendingLabel);
+        if (summary.totalPhotos > 0) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        }
         trailing = const SizedBox(
           width: 20,
           height: 20,
@@ -335,13 +357,53 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (pendingLabel != null) {
           icon = Icons.cloud_upload;
           title = pendingLabel;
+        } else if (hasUnverifiedPhotos) {
+          icon = summary.hasFailures ? Icons.cloud_off : Icons.cloud_upload;
+          title = l10n.photosBackedUpCount(
+            summary.backedUpCount,
+            summary.totalPhotos,
+          );
         } else {
           icon = Icons.cloud_done;
           title = l10n.syncBackedUp;
         }
-        if (syncState.lastSyncedAt != null) {
-          subtitle = l10n.syncLastSynced(
-            DateFormat.yMMMd().add_jm().format(syncState.lastSyncedAt!),
+        if (summary.totalPhotos > 0 && !hasUnverifiedPhotos) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        } else if (summary.totalPhotos > 0 && pendingLabel != null) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        }
+        if (summary.failedCount > 0) {
+          subtitleLines.add(l10n.backupFailedCount(summary.failedCount));
+        }
+        if (summary.unrecoverableCount > 0) {
+          subtitleLines.add(
+            l10n.backupUnrecoverableCount(summary.unrecoverableCount),
+          );
+        }
+        if (summary.latestErrorCode != null && summary.hasFailures) {
+          subtitleLines.add(l10n.backupFailureReason(summary.latestErrorCode!));
+        }
+        if (summary.lastVerifiedAt != null) {
+          subtitleLines.add(
+            l10n.backupLastVerified(
+              DateFormat.yMMMd().add_jm().format(summary.lastVerifiedAt!),
+            ),
+          );
+        } else if (syncState.lastSyncedAt != null) {
+          subtitleLines.add(
+            l10n.syncLastSynced(
+              DateFormat.yMMMd().add_jm().format(syncState.lastSyncedAt!),
+            ),
           );
         }
         trailing = GestureDetector(
@@ -358,7 +420,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         final reason = syncState.errorMessage == SyncState.unavailableErrorCode
             ? l10n.syncOffline
             : syncState.errorMessage;
-        subtitle = reason;
+        if (reason != null && reason.isNotEmpty) subtitleLines.add(reason);
+        if (summary.totalPhotos > 0) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        }
+        if (summary.failedCount > 0) {
+          subtitleLines.add(l10n.backupFailedCount(summary.failedCount));
+        }
         trailing = GestureDetector(
           onLongPress: () =>
               ref.read(syncStateProvider.notifier).syncNow(forceFullSync: true),
@@ -378,13 +451,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title = l10n.syncDisabled;
     }
 
-    return ListTile(
-      leading: Icon(icon),
-      title: Text(title),
-      subtitle: subtitle == null || subtitle.isEmpty
-          ? null
-          : Text(subtitle, maxLines: 3, overflow: TextOverflow.ellipsis),
-      trailing: trailing,
+    final subtitle = subtitleLines.join('\n');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: subtitle.isEmpty
+              ? null
+              : Text(subtitle, maxLines: 4, overflow: TextOverflow.ellipsis),
+          trailing: trailing,
+        ),
+        if (syncState.status != SyncStatus.syncing &&
+            syncState.status != SyncStatus.blocked &&
+            syncState.status != SyncStatus.disabled)
+          ListTile(
+            leading: const Icon(Icons.verified_user_outlined),
+            title: Text(l10n.verifyAndBackUpAll),
+            onTap: () =>
+                ref.read(syncStateProvider.notifier).verifyAndBackUpAll(),
+          ),
+      ],
     );
   }
 
@@ -487,9 +575,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           const Divider(),
 
-          // Cloud Backup section
-          _SectionHeader(title: l10n.syncStatus),
+          // Backup & Recovery section
+          _SectionHeader(title: l10n.backupAndRecovery),
           _buildSyncTile(context, ref, l10n, auth),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: Text(l10n.recentlyDeleted),
+            subtitle: Text(
+              l10n.recentlyDeletedCount(
+                ref.watch(trashedItemCountProvider).valueOrNull ?? 0,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/recently-deleted'),
+          ),
           const Divider(),
 
           // Device transfer section. The key that encrypts the local database

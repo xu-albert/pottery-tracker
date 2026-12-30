@@ -3149,6 +3149,1219 @@ class DeletedJunctionsCompanion extends UpdateCompanion<DeletedJunction> {
   }
 }
 
+class $PhotoBackupStatesTable extends PhotoBackupStates
+    with TableInfo<$PhotoBackupStatesTable, PhotoBackupState> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PhotoBackupStatesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _photoIdMeta = const VerificationMeta(
+    'photoId',
+  );
+  @override
+  late final GeneratedColumn<String> photoId = GeneratedColumn<String>(
+    'photo_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _contentSha256Meta = const VerificationMeta(
+    'contentSha256',
+  );
+  @override
+  late final GeneratedColumn<String> contentSha256 = GeneratedColumn<String>(
+    'content_sha256',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _stateMeta = const VerificationMeta('state');
+  @override
+  late final GeneratedColumn<String> state = GeneratedColumn<String>(
+    'state',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('pending'),
+  );
+  static const VerificationMeta _attemptCountMeta = const VerificationMeta(
+    'attemptCount',
+  );
+  @override
+  late final GeneratedColumn<int> attemptCount = GeneratedColumn<int>(
+    'attempt_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _nextRetryAtMeta = const VerificationMeta(
+    'nextRetryAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> nextRetryAt = GeneratedColumn<DateTime>(
+    'next_retry_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _lastErrorCodeMeta = const VerificationMeta(
+    'lastErrorCode',
+  );
+  @override
+  late final GeneratedColumn<String> lastErrorCode = GeneratedColumn<String>(
+    'last_error_code',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _lastVerifiedAtMeta = const VerificationMeta(
+    'lastVerifiedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> lastVerifiedAt =
+      GeneratedColumn<DateTime>(
+        'last_verified_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _localBackupStateMeta = const VerificationMeta(
+    'localBackupState',
+  );
+  @override
+  late final GeneratedColumn<String> localBackupState = GeneratedColumn<String>(
+    'local_backup_state',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _localBackupVerifiedAtMeta =
+      const VerificationMeta('localBackupVerifiedAt');
+  @override
+  late final GeneratedColumn<DateTime> localBackupVerifiedAt =
+      GeneratedColumn<DateTime>(
+        'local_backup_verified_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  @override
+  List<GeneratedColumn> get $columns => [
+    photoId,
+    contentSha256,
+    state,
+    attemptCount,
+    nextRetryAt,
+    lastErrorCode,
+    lastVerifiedAt,
+    localBackupState,
+    localBackupVerifiedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'photo_backup_states';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PhotoBackupState> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('photo_id')) {
+      context.handle(
+        _photoIdMeta,
+        photoId.isAcceptableOrUnknown(data['photo_id']!, _photoIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_photoIdMeta);
+    }
+    if (data.containsKey('content_sha256')) {
+      context.handle(
+        _contentSha256Meta,
+        contentSha256.isAcceptableOrUnknown(
+          data['content_sha256']!,
+          _contentSha256Meta,
+        ),
+      );
+    }
+    if (data.containsKey('state')) {
+      context.handle(
+        _stateMeta,
+        state.isAcceptableOrUnknown(data['state']!, _stateMeta),
+      );
+    }
+    if (data.containsKey('attempt_count')) {
+      context.handle(
+        _attemptCountMeta,
+        attemptCount.isAcceptableOrUnknown(
+          data['attempt_count']!,
+          _attemptCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('next_retry_at')) {
+      context.handle(
+        _nextRetryAtMeta,
+        nextRetryAt.isAcceptableOrUnknown(
+          data['next_retry_at']!,
+          _nextRetryAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_error_code')) {
+      context.handle(
+        _lastErrorCodeMeta,
+        lastErrorCode.isAcceptableOrUnknown(
+          data['last_error_code']!,
+          _lastErrorCodeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_verified_at')) {
+      context.handle(
+        _lastVerifiedAtMeta,
+        lastVerifiedAt.isAcceptableOrUnknown(
+          data['last_verified_at']!,
+          _lastVerifiedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('local_backup_state')) {
+      context.handle(
+        _localBackupStateMeta,
+        localBackupState.isAcceptableOrUnknown(
+          data['local_backup_state']!,
+          _localBackupStateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('local_backup_verified_at')) {
+      context.handle(
+        _localBackupVerifiedAtMeta,
+        localBackupVerifiedAt.isAcceptableOrUnknown(
+          data['local_backup_verified_at']!,
+          _localBackupVerifiedAtMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {photoId};
+  @override
+  PhotoBackupState map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PhotoBackupState(
+      photoId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}photo_id'],
+      )!,
+      contentSha256: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}content_sha256'],
+      ),
+      state: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}state'],
+      )!,
+      attemptCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}attempt_count'],
+      )!,
+      nextRetryAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}next_retry_at'],
+      ),
+      lastErrorCode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_error_code'],
+      ),
+      lastVerifiedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}last_verified_at'],
+      ),
+      localBackupState: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_backup_state'],
+      ),
+      localBackupVerifiedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}local_backup_verified_at'],
+      ),
+    );
+  }
+
+  @override
+  $PhotoBackupStatesTable createAlias(String alias) {
+    return $PhotoBackupStatesTable(attachedDatabase, alias);
+  }
+}
+
+class PhotoBackupState extends DataClass
+    implements Insertable<PhotoBackupState> {
+  final String photoId;
+  final String? contentSha256;
+
+  /// One of `pending`, `uploading`, `backed_up`, `failed`, or `unrecoverable`.
+  final String state;
+  final int attemptCount;
+  final DateTime? nextRetryAt;
+  final String? lastErrorCode;
+  final DateTime? lastVerifiedAt;
+  final String? localBackupState;
+  final DateTime? localBackupVerifiedAt;
+  const PhotoBackupState({
+    required this.photoId,
+    this.contentSha256,
+    required this.state,
+    required this.attemptCount,
+    this.nextRetryAt,
+    this.lastErrorCode,
+    this.lastVerifiedAt,
+    this.localBackupState,
+    this.localBackupVerifiedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['photo_id'] = Variable<String>(photoId);
+    if (!nullToAbsent || contentSha256 != null) {
+      map['content_sha256'] = Variable<String>(contentSha256);
+    }
+    map['state'] = Variable<String>(state);
+    map['attempt_count'] = Variable<int>(attemptCount);
+    if (!nullToAbsent || nextRetryAt != null) {
+      map['next_retry_at'] = Variable<DateTime>(nextRetryAt);
+    }
+    if (!nullToAbsent || lastErrorCode != null) {
+      map['last_error_code'] = Variable<String>(lastErrorCode);
+    }
+    if (!nullToAbsent || lastVerifiedAt != null) {
+      map['last_verified_at'] = Variable<DateTime>(lastVerifiedAt);
+    }
+    if (!nullToAbsent || localBackupState != null) {
+      map['local_backup_state'] = Variable<String>(localBackupState);
+    }
+    if (!nullToAbsent || localBackupVerifiedAt != null) {
+      map['local_backup_verified_at'] = Variable<DateTime>(
+        localBackupVerifiedAt,
+      );
+    }
+    return map;
+  }
+
+  PhotoBackupStatesCompanion toCompanion(bool nullToAbsent) {
+    return PhotoBackupStatesCompanion(
+      photoId: Value(photoId),
+      contentSha256: contentSha256 == null && nullToAbsent
+          ? const Value.absent()
+          : Value(contentSha256),
+      state: Value(state),
+      attemptCount: Value(attemptCount),
+      nextRetryAt: nextRetryAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(nextRetryAt),
+      lastErrorCode: lastErrorCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastErrorCode),
+      lastVerifiedAt: lastVerifiedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastVerifiedAt),
+      localBackupState: localBackupState == null && nullToAbsent
+          ? const Value.absent()
+          : Value(localBackupState),
+      localBackupVerifiedAt: localBackupVerifiedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(localBackupVerifiedAt),
+    );
+  }
+
+  factory PhotoBackupState.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PhotoBackupState(
+      photoId: serializer.fromJson<String>(json['photoId']),
+      contentSha256: serializer.fromJson<String?>(json['contentSha256']),
+      state: serializer.fromJson<String>(json['state']),
+      attemptCount: serializer.fromJson<int>(json['attemptCount']),
+      nextRetryAt: serializer.fromJson<DateTime?>(json['nextRetryAt']),
+      lastErrorCode: serializer.fromJson<String?>(json['lastErrorCode']),
+      lastVerifiedAt: serializer.fromJson<DateTime?>(json['lastVerifiedAt']),
+      localBackupState: serializer.fromJson<String?>(json['localBackupState']),
+      localBackupVerifiedAt: serializer.fromJson<DateTime?>(
+        json['localBackupVerifiedAt'],
+      ),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'photoId': serializer.toJson<String>(photoId),
+      'contentSha256': serializer.toJson<String?>(contentSha256),
+      'state': serializer.toJson<String>(state),
+      'attemptCount': serializer.toJson<int>(attemptCount),
+      'nextRetryAt': serializer.toJson<DateTime?>(nextRetryAt),
+      'lastErrorCode': serializer.toJson<String?>(lastErrorCode),
+      'lastVerifiedAt': serializer.toJson<DateTime?>(lastVerifiedAt),
+      'localBackupState': serializer.toJson<String?>(localBackupState),
+      'localBackupVerifiedAt': serializer.toJson<DateTime?>(
+        localBackupVerifiedAt,
+      ),
+    };
+  }
+
+  PhotoBackupState copyWith({
+    String? photoId,
+    Value<String?> contentSha256 = const Value.absent(),
+    String? state,
+    int? attemptCount,
+    Value<DateTime?> nextRetryAt = const Value.absent(),
+    Value<String?> lastErrorCode = const Value.absent(),
+    Value<DateTime?> lastVerifiedAt = const Value.absent(),
+    Value<String?> localBackupState = const Value.absent(),
+    Value<DateTime?> localBackupVerifiedAt = const Value.absent(),
+  }) => PhotoBackupState(
+    photoId: photoId ?? this.photoId,
+    contentSha256: contentSha256.present
+        ? contentSha256.value
+        : this.contentSha256,
+    state: state ?? this.state,
+    attemptCount: attemptCount ?? this.attemptCount,
+    nextRetryAt: nextRetryAt.present ? nextRetryAt.value : this.nextRetryAt,
+    lastErrorCode: lastErrorCode.present
+        ? lastErrorCode.value
+        : this.lastErrorCode,
+    lastVerifiedAt: lastVerifiedAt.present
+        ? lastVerifiedAt.value
+        : this.lastVerifiedAt,
+    localBackupState: localBackupState.present
+        ? localBackupState.value
+        : this.localBackupState,
+    localBackupVerifiedAt: localBackupVerifiedAt.present
+        ? localBackupVerifiedAt.value
+        : this.localBackupVerifiedAt,
+  );
+  PhotoBackupState copyWithCompanion(PhotoBackupStatesCompanion data) {
+    return PhotoBackupState(
+      photoId: data.photoId.present ? data.photoId.value : this.photoId,
+      contentSha256: data.contentSha256.present
+          ? data.contentSha256.value
+          : this.contentSha256,
+      state: data.state.present ? data.state.value : this.state,
+      attemptCount: data.attemptCount.present
+          ? data.attemptCount.value
+          : this.attemptCount,
+      nextRetryAt: data.nextRetryAt.present
+          ? data.nextRetryAt.value
+          : this.nextRetryAt,
+      lastErrorCode: data.lastErrorCode.present
+          ? data.lastErrorCode.value
+          : this.lastErrorCode,
+      lastVerifiedAt: data.lastVerifiedAt.present
+          ? data.lastVerifiedAt.value
+          : this.lastVerifiedAt,
+      localBackupState: data.localBackupState.present
+          ? data.localBackupState.value
+          : this.localBackupState,
+      localBackupVerifiedAt: data.localBackupVerifiedAt.present
+          ? data.localBackupVerifiedAt.value
+          : this.localBackupVerifiedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PhotoBackupState(')
+          ..write('photoId: $photoId, ')
+          ..write('contentSha256: $contentSha256, ')
+          ..write('state: $state, ')
+          ..write('attemptCount: $attemptCount, ')
+          ..write('nextRetryAt: $nextRetryAt, ')
+          ..write('lastErrorCode: $lastErrorCode, ')
+          ..write('lastVerifiedAt: $lastVerifiedAt, ')
+          ..write('localBackupState: $localBackupState, ')
+          ..write('localBackupVerifiedAt: $localBackupVerifiedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    photoId,
+    contentSha256,
+    state,
+    attemptCount,
+    nextRetryAt,
+    lastErrorCode,
+    lastVerifiedAt,
+    localBackupState,
+    localBackupVerifiedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PhotoBackupState &&
+          other.photoId == this.photoId &&
+          other.contentSha256 == this.contentSha256 &&
+          other.state == this.state &&
+          other.attemptCount == this.attemptCount &&
+          other.nextRetryAt == this.nextRetryAt &&
+          other.lastErrorCode == this.lastErrorCode &&
+          other.lastVerifiedAt == this.lastVerifiedAt &&
+          other.localBackupState == this.localBackupState &&
+          other.localBackupVerifiedAt == this.localBackupVerifiedAt);
+}
+
+class PhotoBackupStatesCompanion extends UpdateCompanion<PhotoBackupState> {
+  final Value<String> photoId;
+  final Value<String?> contentSha256;
+  final Value<String> state;
+  final Value<int> attemptCount;
+  final Value<DateTime?> nextRetryAt;
+  final Value<String?> lastErrorCode;
+  final Value<DateTime?> lastVerifiedAt;
+  final Value<String?> localBackupState;
+  final Value<DateTime?> localBackupVerifiedAt;
+  final Value<int> rowid;
+  const PhotoBackupStatesCompanion({
+    this.photoId = const Value.absent(),
+    this.contentSha256 = const Value.absent(),
+    this.state = const Value.absent(),
+    this.attemptCount = const Value.absent(),
+    this.nextRetryAt = const Value.absent(),
+    this.lastErrorCode = const Value.absent(),
+    this.lastVerifiedAt = const Value.absent(),
+    this.localBackupState = const Value.absent(),
+    this.localBackupVerifiedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PhotoBackupStatesCompanion.insert({
+    required String photoId,
+    this.contentSha256 = const Value.absent(),
+    this.state = const Value.absent(),
+    this.attemptCount = const Value.absent(),
+    this.nextRetryAt = const Value.absent(),
+    this.lastErrorCode = const Value.absent(),
+    this.lastVerifiedAt = const Value.absent(),
+    this.localBackupState = const Value.absent(),
+    this.localBackupVerifiedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : photoId = Value(photoId);
+  static Insertable<PhotoBackupState> custom({
+    Expression<String>? photoId,
+    Expression<String>? contentSha256,
+    Expression<String>? state,
+    Expression<int>? attemptCount,
+    Expression<DateTime>? nextRetryAt,
+    Expression<String>? lastErrorCode,
+    Expression<DateTime>? lastVerifiedAt,
+    Expression<String>? localBackupState,
+    Expression<DateTime>? localBackupVerifiedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (photoId != null) 'photo_id': photoId,
+      if (contentSha256 != null) 'content_sha256': contentSha256,
+      if (state != null) 'state': state,
+      if (attemptCount != null) 'attempt_count': attemptCount,
+      if (nextRetryAt != null) 'next_retry_at': nextRetryAt,
+      if (lastErrorCode != null) 'last_error_code': lastErrorCode,
+      if (lastVerifiedAt != null) 'last_verified_at': lastVerifiedAt,
+      if (localBackupState != null) 'local_backup_state': localBackupState,
+      if (localBackupVerifiedAt != null)
+        'local_backup_verified_at': localBackupVerifiedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PhotoBackupStatesCompanion copyWith({
+    Value<String>? photoId,
+    Value<String?>? contentSha256,
+    Value<String>? state,
+    Value<int>? attemptCount,
+    Value<DateTime?>? nextRetryAt,
+    Value<String?>? lastErrorCode,
+    Value<DateTime?>? lastVerifiedAt,
+    Value<String?>? localBackupState,
+    Value<DateTime?>? localBackupVerifiedAt,
+    Value<int>? rowid,
+  }) {
+    return PhotoBackupStatesCompanion(
+      photoId: photoId ?? this.photoId,
+      contentSha256: contentSha256 ?? this.contentSha256,
+      state: state ?? this.state,
+      attemptCount: attemptCount ?? this.attemptCount,
+      nextRetryAt: nextRetryAt ?? this.nextRetryAt,
+      lastErrorCode: lastErrorCode ?? this.lastErrorCode,
+      lastVerifiedAt: lastVerifiedAt ?? this.lastVerifiedAt,
+      localBackupState: localBackupState ?? this.localBackupState,
+      localBackupVerifiedAt:
+          localBackupVerifiedAt ?? this.localBackupVerifiedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (photoId.present) {
+      map['photo_id'] = Variable<String>(photoId.value);
+    }
+    if (contentSha256.present) {
+      map['content_sha256'] = Variable<String>(contentSha256.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(state.value);
+    }
+    if (attemptCount.present) {
+      map['attempt_count'] = Variable<int>(attemptCount.value);
+    }
+    if (nextRetryAt.present) {
+      map['next_retry_at'] = Variable<DateTime>(nextRetryAt.value);
+    }
+    if (lastErrorCode.present) {
+      map['last_error_code'] = Variable<String>(lastErrorCode.value);
+    }
+    if (lastVerifiedAt.present) {
+      map['last_verified_at'] = Variable<DateTime>(lastVerifiedAt.value);
+    }
+    if (localBackupState.present) {
+      map['local_backup_state'] = Variable<String>(localBackupState.value);
+    }
+    if (localBackupVerifiedAt.present) {
+      map['local_backup_verified_at'] = Variable<DateTime>(
+        localBackupVerifiedAt.value,
+      );
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PhotoBackupStatesCompanion(')
+          ..write('photoId: $photoId, ')
+          ..write('contentSha256: $contentSha256, ')
+          ..write('state: $state, ')
+          ..write('attemptCount: $attemptCount, ')
+          ..write('nextRetryAt: $nextRetryAt, ')
+          ..write('lastErrorCode: $lastErrorCode, ')
+          ..write('lastVerifiedAt: $lastVerifiedAt, ')
+          ..write('localBackupState: $localBackupState, ')
+          ..write('localBackupVerifiedAt: $localBackupVerifiedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $PieceTrashTable extends PieceTrash
+    with TableInfo<$PieceTrashTable, PieceTrashData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PieceTrashTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _pieceIdMeta = const VerificationMeta(
+    'pieceId',
+  );
+  @override
+  late final GeneratedColumn<String> pieceId = GeneratedColumn<String>(
+    'piece_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _trashedAtMeta = const VerificationMeta(
+    'trashedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> trashedAt = GeneratedColumn<DateTime>(
+    'trashed_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _expiresAtMeta = const VerificationMeta(
+    'expiresAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> expiresAt = GeneratedColumn<DateTime>(
+    'expires_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [pieceId, trashedAt, expiresAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'piece_trash';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PieceTrashData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('piece_id')) {
+      context.handle(
+        _pieceIdMeta,
+        pieceId.isAcceptableOrUnknown(data['piece_id']!, _pieceIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pieceIdMeta);
+    }
+    if (data.containsKey('trashed_at')) {
+      context.handle(
+        _trashedAtMeta,
+        trashedAt.isAcceptableOrUnknown(data['trashed_at']!, _trashedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_trashedAtMeta);
+    }
+    if (data.containsKey('expires_at')) {
+      context.handle(
+        _expiresAtMeta,
+        expiresAt.isAcceptableOrUnknown(data['expires_at']!, _expiresAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_expiresAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {pieceId};
+  @override
+  PieceTrashData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PieceTrashData(
+      pieceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}piece_id'],
+      )!,
+      trashedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}trashed_at'],
+      )!,
+      expiresAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}expires_at'],
+      )!,
+    );
+  }
+
+  @override
+  $PieceTrashTable createAlias(String alias) {
+    return $PieceTrashTable(attachedDatabase, alias);
+  }
+}
+
+class PieceTrashData extends DataClass implements Insertable<PieceTrashData> {
+  final String pieceId;
+  final DateTime trashedAt;
+  final DateTime expiresAt;
+  const PieceTrashData({
+    required this.pieceId,
+    required this.trashedAt,
+    required this.expiresAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['piece_id'] = Variable<String>(pieceId);
+    map['trashed_at'] = Variable<DateTime>(trashedAt);
+    map['expires_at'] = Variable<DateTime>(expiresAt);
+    return map;
+  }
+
+  PieceTrashCompanion toCompanion(bool nullToAbsent) {
+    return PieceTrashCompanion(
+      pieceId: Value(pieceId),
+      trashedAt: Value(trashedAt),
+      expiresAt: Value(expiresAt),
+    );
+  }
+
+  factory PieceTrashData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PieceTrashData(
+      pieceId: serializer.fromJson<String>(json['pieceId']),
+      trashedAt: serializer.fromJson<DateTime>(json['trashedAt']),
+      expiresAt: serializer.fromJson<DateTime>(json['expiresAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'pieceId': serializer.toJson<String>(pieceId),
+      'trashedAt': serializer.toJson<DateTime>(trashedAt),
+      'expiresAt': serializer.toJson<DateTime>(expiresAt),
+    };
+  }
+
+  PieceTrashData copyWith({
+    String? pieceId,
+    DateTime? trashedAt,
+    DateTime? expiresAt,
+  }) => PieceTrashData(
+    pieceId: pieceId ?? this.pieceId,
+    trashedAt: trashedAt ?? this.trashedAt,
+    expiresAt: expiresAt ?? this.expiresAt,
+  );
+  PieceTrashData copyWithCompanion(PieceTrashCompanion data) {
+    return PieceTrashData(
+      pieceId: data.pieceId.present ? data.pieceId.value : this.pieceId,
+      trashedAt: data.trashedAt.present ? data.trashedAt.value : this.trashedAt,
+      expiresAt: data.expiresAt.present ? data.expiresAt.value : this.expiresAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PieceTrashData(')
+          ..write('pieceId: $pieceId, ')
+          ..write('trashedAt: $trashedAt, ')
+          ..write('expiresAt: $expiresAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(pieceId, trashedAt, expiresAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PieceTrashData &&
+          other.pieceId == this.pieceId &&
+          other.trashedAt == this.trashedAt &&
+          other.expiresAt == this.expiresAt);
+}
+
+class PieceTrashCompanion extends UpdateCompanion<PieceTrashData> {
+  final Value<String> pieceId;
+  final Value<DateTime> trashedAt;
+  final Value<DateTime> expiresAt;
+  final Value<int> rowid;
+  const PieceTrashCompanion({
+    this.pieceId = const Value.absent(),
+    this.trashedAt = const Value.absent(),
+    this.expiresAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PieceTrashCompanion.insert({
+    required String pieceId,
+    required DateTime trashedAt,
+    required DateTime expiresAt,
+    this.rowid = const Value.absent(),
+  }) : pieceId = Value(pieceId),
+       trashedAt = Value(trashedAt),
+       expiresAt = Value(expiresAt);
+  static Insertable<PieceTrashData> custom({
+    Expression<String>? pieceId,
+    Expression<DateTime>? trashedAt,
+    Expression<DateTime>? expiresAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (pieceId != null) 'piece_id': pieceId,
+      if (trashedAt != null) 'trashed_at': trashedAt,
+      if (expiresAt != null) 'expires_at': expiresAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PieceTrashCompanion copyWith({
+    Value<String>? pieceId,
+    Value<DateTime>? trashedAt,
+    Value<DateTime>? expiresAt,
+    Value<int>? rowid,
+  }) {
+    return PieceTrashCompanion(
+      pieceId: pieceId ?? this.pieceId,
+      trashedAt: trashedAt ?? this.trashedAt,
+      expiresAt: expiresAt ?? this.expiresAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (pieceId.present) {
+      map['piece_id'] = Variable<String>(pieceId.value);
+    }
+    if (trashedAt.present) {
+      map['trashed_at'] = Variable<DateTime>(trashedAt.value);
+    }
+    if (expiresAt.present) {
+      map['expires_at'] = Variable<DateTime>(expiresAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PieceTrashCompanion(')
+          ..write('pieceId: $pieceId, ')
+          ..write('trashedAt: $trashedAt, ')
+          ..write('expiresAt: $expiresAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $PhotoTrashTable extends PhotoTrash
+    with TableInfo<$PhotoTrashTable, PhotoTrashData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PhotoTrashTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _photoIdMeta = const VerificationMeta(
+    'photoId',
+  );
+  @override
+  late final GeneratedColumn<String> photoId = GeneratedColumn<String>(
+    'photo_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _pieceIdMeta = const VerificationMeta(
+    'pieceId',
+  );
+  @override
+  late final GeneratedColumn<String> pieceId = GeneratedColumn<String>(
+    'piece_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _trashedAtMeta = const VerificationMeta(
+    'trashedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> trashedAt = GeneratedColumn<DateTime>(
+    'trashed_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _expiresAtMeta = const VerificationMeta(
+    'expiresAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> expiresAt = GeneratedColumn<DateTime>(
+    'expires_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    photoId,
+    pieceId,
+    trashedAt,
+    expiresAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'photo_trash';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PhotoTrashData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('photo_id')) {
+      context.handle(
+        _photoIdMeta,
+        photoId.isAcceptableOrUnknown(data['photo_id']!, _photoIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_photoIdMeta);
+    }
+    if (data.containsKey('piece_id')) {
+      context.handle(
+        _pieceIdMeta,
+        pieceId.isAcceptableOrUnknown(data['piece_id']!, _pieceIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pieceIdMeta);
+    }
+    if (data.containsKey('trashed_at')) {
+      context.handle(
+        _trashedAtMeta,
+        trashedAt.isAcceptableOrUnknown(data['trashed_at']!, _trashedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_trashedAtMeta);
+    }
+    if (data.containsKey('expires_at')) {
+      context.handle(
+        _expiresAtMeta,
+        expiresAt.isAcceptableOrUnknown(data['expires_at']!, _expiresAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_expiresAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {photoId};
+  @override
+  PhotoTrashData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PhotoTrashData(
+      photoId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}photo_id'],
+      )!,
+      pieceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}piece_id'],
+      )!,
+      trashedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}trashed_at'],
+      )!,
+      expiresAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}expires_at'],
+      )!,
+    );
+  }
+
+  @override
+  $PhotoTrashTable createAlias(String alias) {
+    return $PhotoTrashTable(attachedDatabase, alias);
+  }
+}
+
+class PhotoTrashData extends DataClass implements Insertable<PhotoTrashData> {
+  final String photoId;
+  final String pieceId;
+  final DateTime trashedAt;
+  final DateTime expiresAt;
+  const PhotoTrashData({
+    required this.photoId,
+    required this.pieceId,
+    required this.trashedAt,
+    required this.expiresAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['photo_id'] = Variable<String>(photoId);
+    map['piece_id'] = Variable<String>(pieceId);
+    map['trashed_at'] = Variable<DateTime>(trashedAt);
+    map['expires_at'] = Variable<DateTime>(expiresAt);
+    return map;
+  }
+
+  PhotoTrashCompanion toCompanion(bool nullToAbsent) {
+    return PhotoTrashCompanion(
+      photoId: Value(photoId),
+      pieceId: Value(pieceId),
+      trashedAt: Value(trashedAt),
+      expiresAt: Value(expiresAt),
+    );
+  }
+
+  factory PhotoTrashData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PhotoTrashData(
+      photoId: serializer.fromJson<String>(json['photoId']),
+      pieceId: serializer.fromJson<String>(json['pieceId']),
+      trashedAt: serializer.fromJson<DateTime>(json['trashedAt']),
+      expiresAt: serializer.fromJson<DateTime>(json['expiresAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'photoId': serializer.toJson<String>(photoId),
+      'pieceId': serializer.toJson<String>(pieceId),
+      'trashedAt': serializer.toJson<DateTime>(trashedAt),
+      'expiresAt': serializer.toJson<DateTime>(expiresAt),
+    };
+  }
+
+  PhotoTrashData copyWith({
+    String? photoId,
+    String? pieceId,
+    DateTime? trashedAt,
+    DateTime? expiresAt,
+  }) => PhotoTrashData(
+    photoId: photoId ?? this.photoId,
+    pieceId: pieceId ?? this.pieceId,
+    trashedAt: trashedAt ?? this.trashedAt,
+    expiresAt: expiresAt ?? this.expiresAt,
+  );
+  PhotoTrashData copyWithCompanion(PhotoTrashCompanion data) {
+    return PhotoTrashData(
+      photoId: data.photoId.present ? data.photoId.value : this.photoId,
+      pieceId: data.pieceId.present ? data.pieceId.value : this.pieceId,
+      trashedAt: data.trashedAt.present ? data.trashedAt.value : this.trashedAt,
+      expiresAt: data.expiresAt.present ? data.expiresAt.value : this.expiresAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PhotoTrashData(')
+          ..write('photoId: $photoId, ')
+          ..write('pieceId: $pieceId, ')
+          ..write('trashedAt: $trashedAt, ')
+          ..write('expiresAt: $expiresAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(photoId, pieceId, trashedAt, expiresAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PhotoTrashData &&
+          other.photoId == this.photoId &&
+          other.pieceId == this.pieceId &&
+          other.trashedAt == this.trashedAt &&
+          other.expiresAt == this.expiresAt);
+}
+
+class PhotoTrashCompanion extends UpdateCompanion<PhotoTrashData> {
+  final Value<String> photoId;
+  final Value<String> pieceId;
+  final Value<DateTime> trashedAt;
+  final Value<DateTime> expiresAt;
+  final Value<int> rowid;
+  const PhotoTrashCompanion({
+    this.photoId = const Value.absent(),
+    this.pieceId = const Value.absent(),
+    this.trashedAt = const Value.absent(),
+    this.expiresAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PhotoTrashCompanion.insert({
+    required String photoId,
+    required String pieceId,
+    required DateTime trashedAt,
+    required DateTime expiresAt,
+    this.rowid = const Value.absent(),
+  }) : photoId = Value(photoId),
+       pieceId = Value(pieceId),
+       trashedAt = Value(trashedAt),
+       expiresAt = Value(expiresAt);
+  static Insertable<PhotoTrashData> custom({
+    Expression<String>? photoId,
+    Expression<String>? pieceId,
+    Expression<DateTime>? trashedAt,
+    Expression<DateTime>? expiresAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (photoId != null) 'photo_id': photoId,
+      if (pieceId != null) 'piece_id': pieceId,
+      if (trashedAt != null) 'trashed_at': trashedAt,
+      if (expiresAt != null) 'expires_at': expiresAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PhotoTrashCompanion copyWith({
+    Value<String>? photoId,
+    Value<String>? pieceId,
+    Value<DateTime>? trashedAt,
+    Value<DateTime>? expiresAt,
+    Value<int>? rowid,
+  }) {
+    return PhotoTrashCompanion(
+      photoId: photoId ?? this.photoId,
+      pieceId: pieceId ?? this.pieceId,
+      trashedAt: trashedAt ?? this.trashedAt,
+      expiresAt: expiresAt ?? this.expiresAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (photoId.present) {
+      map['photo_id'] = Variable<String>(photoId.value);
+    }
+    if (pieceId.present) {
+      map['piece_id'] = Variable<String>(pieceId.value);
+    }
+    if (trashedAt.present) {
+      map['trashed_at'] = Variable<DateTime>(trashedAt.value);
+    }
+    if (expiresAt.present) {
+      map['expires_at'] = Variable<DateTime>(expiresAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PhotoTrashCompanion(')
+          ..write('photoId: $photoId, ')
+          ..write('pieceId: $pieceId, ')
+          ..write('trashedAt: $trashedAt, ')
+          ..write('expiresAt: $expiresAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -3162,9 +4375,17 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $DeletedJunctionsTable deletedJunctions = $DeletedJunctionsTable(
     this,
   );
+  late final $PhotoBackupStatesTable photoBackupStates =
+      $PhotoBackupStatesTable(this);
+  late final $PieceTrashTable pieceTrash = $PieceTrashTable(this);
+  late final $PhotoTrashTable photoTrash = $PhotoTrashTable(this);
   late final PiecesDao piecesDao = PiecesDao(this as AppDatabase);
   late final PhotosDao photosDao = PhotosDao(this as AppDatabase);
   late final MaterialsDao materialsDao = MaterialsDao(this as AppDatabase);
+  late final PhotoBackupDao photoBackupDao = PhotoBackupDao(
+    this as AppDatabase,
+  );
+  late final TrashDao trashDao = TrashDao(this as AppDatabase);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -3178,6 +4399,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     tagOptions,
     pieceTags,
     deletedJunctions,
+    photoBackupStates,
+    pieceTrash,
+    photoTrash,
   ];
 }
 
@@ -5096,6 +6320,652 @@ typedef $$DeletedJunctionsTableProcessedTableManager =
       DeletedJunction,
       PrefetchHooks Function()
     >;
+typedef $$PhotoBackupStatesTableCreateCompanionBuilder =
+    PhotoBackupStatesCompanion Function({
+      required String photoId,
+      Value<String?> contentSha256,
+      Value<String> state,
+      Value<int> attemptCount,
+      Value<DateTime?> nextRetryAt,
+      Value<String?> lastErrorCode,
+      Value<DateTime?> lastVerifiedAt,
+      Value<String?> localBackupState,
+      Value<DateTime?> localBackupVerifiedAt,
+      Value<int> rowid,
+    });
+typedef $$PhotoBackupStatesTableUpdateCompanionBuilder =
+    PhotoBackupStatesCompanion Function({
+      Value<String> photoId,
+      Value<String?> contentSha256,
+      Value<String> state,
+      Value<int> attemptCount,
+      Value<DateTime?> nextRetryAt,
+      Value<String?> lastErrorCode,
+      Value<DateTime?> lastVerifiedAt,
+      Value<String?> localBackupState,
+      Value<DateTime?> localBackupVerifiedAt,
+      Value<int> rowid,
+    });
+
+class $$PhotoBackupStatesTableFilterComposer
+    extends Composer<_$AppDatabase, $PhotoBackupStatesTable> {
+  $$PhotoBackupStatesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get photoId => $composableBuilder(
+    column: $table.photoId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get contentSha256 => $composableBuilder(
+    column: $table.contentSha256,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get attemptCount => $composableBuilder(
+    column: $table.attemptCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get nextRetryAt => $composableBuilder(
+    column: $table.nextRetryAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastErrorCode => $composableBuilder(
+    column: $table.lastErrorCode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get lastVerifiedAt => $composableBuilder(
+    column: $table.lastVerifiedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get localBackupState => $composableBuilder(
+    column: $table.localBackupState,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get localBackupVerifiedAt => $composableBuilder(
+    column: $table.localBackupVerifiedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PhotoBackupStatesTableOrderingComposer
+    extends Composer<_$AppDatabase, $PhotoBackupStatesTable> {
+  $$PhotoBackupStatesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get photoId => $composableBuilder(
+    column: $table.photoId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get contentSha256 => $composableBuilder(
+    column: $table.contentSha256,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get attemptCount => $composableBuilder(
+    column: $table.attemptCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get nextRetryAt => $composableBuilder(
+    column: $table.nextRetryAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastErrorCode => $composableBuilder(
+    column: $table.lastErrorCode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get lastVerifiedAt => $composableBuilder(
+    column: $table.lastVerifiedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get localBackupState => $composableBuilder(
+    column: $table.localBackupState,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get localBackupVerifiedAt => $composableBuilder(
+    column: $table.localBackupVerifiedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PhotoBackupStatesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $PhotoBackupStatesTable> {
+  $$PhotoBackupStatesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get photoId =>
+      $composableBuilder(column: $table.photoId, builder: (column) => column);
+
+  GeneratedColumn<String> get contentSha256 => $composableBuilder(
+    column: $table.contentSha256,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<int> get attemptCount => $composableBuilder(
+    column: $table.attemptCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get nextRetryAt => $composableBuilder(
+    column: $table.nextRetryAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastErrorCode => $composableBuilder(
+    column: $table.lastErrorCode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get lastVerifiedAt => $composableBuilder(
+    column: $table.lastVerifiedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get localBackupState => $composableBuilder(
+    column: $table.localBackupState,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get localBackupVerifiedAt => $composableBuilder(
+    column: $table.localBackupVerifiedAt,
+    builder: (column) => column,
+  );
+}
+
+class $$PhotoBackupStatesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $PhotoBackupStatesTable,
+          PhotoBackupState,
+          $$PhotoBackupStatesTableFilterComposer,
+          $$PhotoBackupStatesTableOrderingComposer,
+          $$PhotoBackupStatesTableAnnotationComposer,
+          $$PhotoBackupStatesTableCreateCompanionBuilder,
+          $$PhotoBackupStatesTableUpdateCompanionBuilder,
+          (
+            PhotoBackupState,
+            BaseReferences<
+              _$AppDatabase,
+              $PhotoBackupStatesTable,
+              PhotoBackupState
+            >,
+          ),
+          PhotoBackupState,
+          PrefetchHooks Function()
+        > {
+  $$PhotoBackupStatesTableTableManager(
+    _$AppDatabase db,
+    $PhotoBackupStatesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PhotoBackupStatesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PhotoBackupStatesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PhotoBackupStatesTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> photoId = const Value.absent(),
+                Value<String?> contentSha256 = const Value.absent(),
+                Value<String> state = const Value.absent(),
+                Value<int> attemptCount = const Value.absent(),
+                Value<DateTime?> nextRetryAt = const Value.absent(),
+                Value<String?> lastErrorCode = const Value.absent(),
+                Value<DateTime?> lastVerifiedAt = const Value.absent(),
+                Value<String?> localBackupState = const Value.absent(),
+                Value<DateTime?> localBackupVerifiedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PhotoBackupStatesCompanion(
+                photoId: photoId,
+                contentSha256: contentSha256,
+                state: state,
+                attemptCount: attemptCount,
+                nextRetryAt: nextRetryAt,
+                lastErrorCode: lastErrorCode,
+                lastVerifiedAt: lastVerifiedAt,
+                localBackupState: localBackupState,
+                localBackupVerifiedAt: localBackupVerifiedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String photoId,
+                Value<String?> contentSha256 = const Value.absent(),
+                Value<String> state = const Value.absent(),
+                Value<int> attemptCount = const Value.absent(),
+                Value<DateTime?> nextRetryAt = const Value.absent(),
+                Value<String?> lastErrorCode = const Value.absent(),
+                Value<DateTime?> lastVerifiedAt = const Value.absent(),
+                Value<String?> localBackupState = const Value.absent(),
+                Value<DateTime?> localBackupVerifiedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PhotoBackupStatesCompanion.insert(
+                photoId: photoId,
+                contentSha256: contentSha256,
+                state: state,
+                attemptCount: attemptCount,
+                nextRetryAt: nextRetryAt,
+                lastErrorCode: lastErrorCode,
+                lastVerifiedAt: lastVerifiedAt,
+                localBackupState: localBackupState,
+                localBackupVerifiedAt: localBackupVerifiedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PhotoBackupStatesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $PhotoBackupStatesTable,
+      PhotoBackupState,
+      $$PhotoBackupStatesTableFilterComposer,
+      $$PhotoBackupStatesTableOrderingComposer,
+      $$PhotoBackupStatesTableAnnotationComposer,
+      $$PhotoBackupStatesTableCreateCompanionBuilder,
+      $$PhotoBackupStatesTableUpdateCompanionBuilder,
+      (
+        PhotoBackupState,
+        BaseReferences<
+          _$AppDatabase,
+          $PhotoBackupStatesTable,
+          PhotoBackupState
+        >,
+      ),
+      PhotoBackupState,
+      PrefetchHooks Function()
+    >;
+typedef $$PieceTrashTableCreateCompanionBuilder =
+    PieceTrashCompanion Function({
+      required String pieceId,
+      required DateTime trashedAt,
+      required DateTime expiresAt,
+      Value<int> rowid,
+    });
+typedef $$PieceTrashTableUpdateCompanionBuilder =
+    PieceTrashCompanion Function({
+      Value<String> pieceId,
+      Value<DateTime> trashedAt,
+      Value<DateTime> expiresAt,
+      Value<int> rowid,
+    });
+
+class $$PieceTrashTableFilterComposer
+    extends Composer<_$AppDatabase, $PieceTrashTable> {
+  $$PieceTrashTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get pieceId => $composableBuilder(
+    column: $table.pieceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get trashedAt => $composableBuilder(
+    column: $table.trashedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get expiresAt => $composableBuilder(
+    column: $table.expiresAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PieceTrashTableOrderingComposer
+    extends Composer<_$AppDatabase, $PieceTrashTable> {
+  $$PieceTrashTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get pieceId => $composableBuilder(
+    column: $table.pieceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get trashedAt => $composableBuilder(
+    column: $table.trashedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get expiresAt => $composableBuilder(
+    column: $table.expiresAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PieceTrashTableAnnotationComposer
+    extends Composer<_$AppDatabase, $PieceTrashTable> {
+  $$PieceTrashTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get pieceId =>
+      $composableBuilder(column: $table.pieceId, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get trashedAt =>
+      $composableBuilder(column: $table.trashedAt, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get expiresAt =>
+      $composableBuilder(column: $table.expiresAt, builder: (column) => column);
+}
+
+class $$PieceTrashTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $PieceTrashTable,
+          PieceTrashData,
+          $$PieceTrashTableFilterComposer,
+          $$PieceTrashTableOrderingComposer,
+          $$PieceTrashTableAnnotationComposer,
+          $$PieceTrashTableCreateCompanionBuilder,
+          $$PieceTrashTableUpdateCompanionBuilder,
+          (
+            PieceTrashData,
+            BaseReferences<_$AppDatabase, $PieceTrashTable, PieceTrashData>,
+          ),
+          PieceTrashData,
+          PrefetchHooks Function()
+        > {
+  $$PieceTrashTableTableManager(_$AppDatabase db, $PieceTrashTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PieceTrashTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PieceTrashTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PieceTrashTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> pieceId = const Value.absent(),
+                Value<DateTime> trashedAt = const Value.absent(),
+                Value<DateTime> expiresAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PieceTrashCompanion(
+                pieceId: pieceId,
+                trashedAt: trashedAt,
+                expiresAt: expiresAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String pieceId,
+                required DateTime trashedAt,
+                required DateTime expiresAt,
+                Value<int> rowid = const Value.absent(),
+              }) => PieceTrashCompanion.insert(
+                pieceId: pieceId,
+                trashedAt: trashedAt,
+                expiresAt: expiresAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PieceTrashTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $PieceTrashTable,
+      PieceTrashData,
+      $$PieceTrashTableFilterComposer,
+      $$PieceTrashTableOrderingComposer,
+      $$PieceTrashTableAnnotationComposer,
+      $$PieceTrashTableCreateCompanionBuilder,
+      $$PieceTrashTableUpdateCompanionBuilder,
+      (
+        PieceTrashData,
+        BaseReferences<_$AppDatabase, $PieceTrashTable, PieceTrashData>,
+      ),
+      PieceTrashData,
+      PrefetchHooks Function()
+    >;
+typedef $$PhotoTrashTableCreateCompanionBuilder =
+    PhotoTrashCompanion Function({
+      required String photoId,
+      required String pieceId,
+      required DateTime trashedAt,
+      required DateTime expiresAt,
+      Value<int> rowid,
+    });
+typedef $$PhotoTrashTableUpdateCompanionBuilder =
+    PhotoTrashCompanion Function({
+      Value<String> photoId,
+      Value<String> pieceId,
+      Value<DateTime> trashedAt,
+      Value<DateTime> expiresAt,
+      Value<int> rowid,
+    });
+
+class $$PhotoTrashTableFilterComposer
+    extends Composer<_$AppDatabase, $PhotoTrashTable> {
+  $$PhotoTrashTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get photoId => $composableBuilder(
+    column: $table.photoId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get pieceId => $composableBuilder(
+    column: $table.pieceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get trashedAt => $composableBuilder(
+    column: $table.trashedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get expiresAt => $composableBuilder(
+    column: $table.expiresAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PhotoTrashTableOrderingComposer
+    extends Composer<_$AppDatabase, $PhotoTrashTable> {
+  $$PhotoTrashTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get photoId => $composableBuilder(
+    column: $table.photoId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get pieceId => $composableBuilder(
+    column: $table.pieceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get trashedAt => $composableBuilder(
+    column: $table.trashedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get expiresAt => $composableBuilder(
+    column: $table.expiresAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PhotoTrashTableAnnotationComposer
+    extends Composer<_$AppDatabase, $PhotoTrashTable> {
+  $$PhotoTrashTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get photoId =>
+      $composableBuilder(column: $table.photoId, builder: (column) => column);
+
+  GeneratedColumn<String> get pieceId =>
+      $composableBuilder(column: $table.pieceId, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get trashedAt =>
+      $composableBuilder(column: $table.trashedAt, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get expiresAt =>
+      $composableBuilder(column: $table.expiresAt, builder: (column) => column);
+}
+
+class $$PhotoTrashTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $PhotoTrashTable,
+          PhotoTrashData,
+          $$PhotoTrashTableFilterComposer,
+          $$PhotoTrashTableOrderingComposer,
+          $$PhotoTrashTableAnnotationComposer,
+          $$PhotoTrashTableCreateCompanionBuilder,
+          $$PhotoTrashTableUpdateCompanionBuilder,
+          (
+            PhotoTrashData,
+            BaseReferences<_$AppDatabase, $PhotoTrashTable, PhotoTrashData>,
+          ),
+          PhotoTrashData,
+          PrefetchHooks Function()
+        > {
+  $$PhotoTrashTableTableManager(_$AppDatabase db, $PhotoTrashTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PhotoTrashTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PhotoTrashTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PhotoTrashTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> photoId = const Value.absent(),
+                Value<String> pieceId = const Value.absent(),
+                Value<DateTime> trashedAt = const Value.absent(),
+                Value<DateTime> expiresAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PhotoTrashCompanion(
+                photoId: photoId,
+                pieceId: pieceId,
+                trashedAt: trashedAt,
+                expiresAt: expiresAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String photoId,
+                required String pieceId,
+                required DateTime trashedAt,
+                required DateTime expiresAt,
+                Value<int> rowid = const Value.absent(),
+              }) => PhotoTrashCompanion.insert(
+                photoId: photoId,
+                pieceId: pieceId,
+                trashedAt: trashedAt,
+                expiresAt: expiresAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PhotoTrashTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $PhotoTrashTable,
+      PhotoTrashData,
+      $$PhotoTrashTableFilterComposer,
+      $$PhotoTrashTableOrderingComposer,
+      $$PhotoTrashTableAnnotationComposer,
+      $$PhotoTrashTableCreateCompanionBuilder,
+      $$PhotoTrashTableUpdateCompanionBuilder,
+      (
+        PhotoTrashData,
+        BaseReferences<_$AppDatabase, $PhotoTrashTable, PhotoTrashData>,
+      ),
+      PhotoTrashData,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -5116,4 +6986,10 @@ class $AppDatabaseManager {
       $$PieceTagsTableTableManager(_db, _db.pieceTags);
   $$DeletedJunctionsTableTableManager get deletedJunctions =>
       $$DeletedJunctionsTableTableManager(_db, _db.deletedJunctions);
+  $$PhotoBackupStatesTableTableManager get photoBackupStates =>
+      $$PhotoBackupStatesTableTableManager(_db, _db.photoBackupStates);
+  $$PieceTrashTableTableManager get pieceTrash =>
+      $$PieceTrashTableTableManager(_db, _db.pieceTrash);
+  $$PhotoTrashTableTableManager get photoTrash =>
+      $$PhotoTrashTableTableManager(_db, _db.photoTrash);
 }

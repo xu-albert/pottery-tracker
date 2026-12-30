@@ -487,5 +487,126 @@
   "transferPassphraseRemoveConfirmMessage": "A backup of this phone will no longer be able to open your pottery on a new phone.",
   "@transferPassphraseRemoveConfirmMessage": { "description": "Confirmation body before deleting the transfer backup" },
   "remove": "Remove",
-  "@remove": { "description": "Generic remove button" }
+  "@remove": { "description": "Generic remove button" },
+  "backupAndRecovery": "Backup & Recovery",
+  "@backupAndRecovery": { "description": "Settings section header for photo backup and recovery" },
+  "photosBackedUpCount": "{backedUp} of {total} photos backed up",
+  "@photosBackedUpCount": {
+    "description": "Exact verified photo backup count in Backup & Recovery",
+    "placeholders": {
+      "backedUp": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "backupLastVerified": "Last verified {date}",
+  "@backupLastVerified": {
+    "description": "Timestamp of last verified photo backup",
+    "placeholders": {
+      "date": { "type": "String" }
+    }
+  },
+  "backupFailedCount": "{count, plural, =1{1 photo failed to back up} other{{count} photos failed to back up}}",
+  "@backupFailedCount": {
+    "description": "Count of photos whose backup failed",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "backupUnrecoverableCount": "{count, plural, =1{1 photo unreadable on this device} other{{count} photos unreadable on this device}}",
+  "@backupUnrecoverableCount": {
+    "description": "Count of photos unreadable locally with no cloud copy",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "backupFailureReason": "Last error: {code}",
+  "@backupFailureReason": {
+    "description": "Sanitized failure reason code shown in Backup & Recovery",
+    "placeholders": {
+      "code": { "type": "String" }
+    }
+  },
+  "verifyAndBackUpAll": "Verify & Back Up All",
+  "@verifyAndBackUpAll": { "description": "Manual action to verify and back up all photos" },
+  "recentlyDeleted": "Recently Deleted",
+  "@recentlyDeleted": { "description": "Recently Deleted trash screen title and Settings tile" },
+  "recentlyDeletedCount": "{count, plural, =0{Empty} =1{1 item} other{{count} items}}",
+  "@recentlyDeletedCount": {
+    "description": "Count of items in Recently Deleted",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "recentlyDeletedEmpty": "Nothing in Recently Deleted",
+  "@recentlyDeletedEmpty": { "description": "Empty state for Recently Deleted screen" },
+  "recentlyDeletedExplanation": "Only items you delete are kept here for 30 days before permanent removal. Active pieces and photos never expire.",
+  "@recentlyDeletedExplanation": { "description": "Explains the 30-day Recently Deleted retention rule" },
+  "recentlyDeletedDaysLeft": "{days, plural, =0{Expires today} =1{1 day left} other{{days} days left}}",
+  "@recentlyDeletedDaysLeft": {
+    "description": "Days remaining before a trashed item expires",
+    "placeholders": {
+      "days": { "type": "int" }
+    }
+  },
+  "restore": "Restore",
+  "@restore": { "description": "Restore item from Recently Deleted" },
+  "deletePermanently": "Delete Permanently",
+  "@deletePermanently": { "description": "Permanently delete a trashed item" },
+  "emptyTrash": "Empty Trash",
+  "@emptyTrash": { "description": "Permanently delete all items in Recently Deleted" },
+  "emptyTrashConfirmTitle": "Empty Recently Deleted?",
+  "@emptyTrashConfirmTitle": { "description": "Confirmation title before emptying Recently Deleted" },
+  "emptyTrashConfirmMessage": "Every item in Recently Deleted will be permanently removed from this device and the cloud. This cannot be undone.",
+  "@emptyTrashConfirmMessage": { "description": "Confirmation message before emptying Recently Deleted" },
+  "deletePermanentlyConfirmTitle": "Delete permanently?",
+  "@deletePermanentlyConfirmTitle": { "description": "Confirmation title before permanently deleting one trashed item" },
+  "deletePermanentlyConfirmMessage": "This item will be permanently removed from this device and the cloud. This cannot be undone.",
+  "@deletePermanentlyConfirmMessage": { "description": "Confirmation message before permanently deleting one trashed item" },
+  "itemMovedToTrash": "Moved to Recently Deleted for 30 days",
+  "@itemMovedToTrash": { "description": "Toast shown when a piece or photo is moved to Recently Deleted" },
+  "itemRestored": "Restored to your journal",
+  "@itemRestored": { "description": "Toast shown when a trashed item is restored" },
+  "trashEmptied": "Recently Deleted emptied",
+  "@trashEmptied": { "description": "Toast shown after emptying Recently Deleted" },
+  "bannerSignedOutMessage": "Cloud backup paused — sign in to keep backing up your photos.",
+  "@bannerSignedOutMessage": { "description": "Compact album banner when a previously signed-in user is signed out" },
+  "bannerSignInAction": "Sign In",
+  "@bannerSignInAction": { "description": "Action button on signed-out album banner" },
+  "bannerFailedUploadsMessage": "{count, plural, =1{1 photo couldn't back up} other{{count} photos couldn't back up}}",
+  "@bannerFailedUploadsMessage": {
+    "description": "Compact album banner when photo uploads failed",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "bannerUnrecoverableMessage": "{count, plural, =1{1 photo is unreadable on this device} other{{count} photos are unreadable on this device}}",
+  "@bannerUnrecoverableMessage": {
+    "description": "Compact album banner when photos are unrecoverable",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "bannerRetryAction": "Retry",
+  "@bannerRetryAction": { "description": "Retry action on failed uploads banner" },
+  "bannerDetailsAction": "Details",
+  "@bannerDetailsAction": { "description": "Details action on unrecoverable photo banner" },
+  "bannerLocalOnlyMessage": "Photos are stored on this phone only. Sign in to enable cloud backup.",
+  "@bannerLocalOnlyMessage": { "description": "Compact album banner for local-only users" },
+  "bannerBackupSetupAction": "Set Up",
+  "@bannerBackupSetupAction": { "description": "Action on local-only backup setup banner" },
+  "bannerZeroPhotoPullMessage": "Cloud returned no photos. Local photo files were kept safe instead of being removed.",
+  "@bannerZeroPhotoPullMessage": { "description": "Warning banner when post-recovery pull returned zero remote photos" },
+  "signOutUnbackedUpPhotos": "{count, plural, =1{1 photo not backed up yet} other{{count} photos not backed up yet}}",
+  "@signOutUnbackedUpPhotos": {
+    "description": "Exact unbacked-up photo count shown in Sign Out & Erase confirmation",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "photoStatusPending": "Waiting to back up",
+  "@photoStatusPending": { "description": "Accessibility label for a photo waiting to back up" },
+  "photoStatusFailed": "Backup failed",
+  "@photoStatusFailed": { "description": "Accessibility label for a photo whose backup failed" },
+  "photoStatusUnrecoverable": "Photo unreadable",
+  "@photoStatusUnrecoverable": { "description": "Accessibility label for an unrecoverable photo" }
 }

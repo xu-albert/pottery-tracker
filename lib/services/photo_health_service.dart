@@ -6,6 +6,7 @@ import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../database/daos/photo_backup_dao.dart';
 import '../database/database.dart';
 import 'photo_encryption_service.dart';
 import 'photo_paths.dart';
@@ -21,7 +22,7 @@ enum PhotoHealthTrigger {
   final String value;
 }
 
-/// Aggregate, zero-PII visibility snapshot of active local photo rows.
+/// Aggregate, zero-PII visibility and backup snapshot of active local photo rows.
 class PhotoHealthSnapshot {
   const PhotoHealthSnapshot({
     required this.trigger,
@@ -31,6 +32,11 @@ class PhotoHealthSnapshot {
     required this.missingLocal,
     required this.missingWithCloud,
     required this.missingUnrecoverable,
+    this.backedUpCount = 0,
+    this.pendingBackupCount = 0,
+    this.failedBackupCount = 0,
+    this.unrecoverableCount = 0,
+    this.backupMode = 'local_only',
   });
 
   final PhotoHealthTrigger trigger;
@@ -40,6 +46,11 @@ class PhotoHealthSnapshot {
   final int missingLocal;
   final int missingWithCloud;
   final int missingUnrecoverable;
+  final int backedUpCount;
+  final int pendingBackupCount;
+  final int failedBackupCount;
+  final int unrecoverableCount;
+  final String backupMode;
 
   bool get allVisible => missingLocal == 0;
 }
@@ -161,8 +172,13 @@ class PhotoHealthService {
     required PhotoHealthTrigger trigger,
     PhotoEncryptionService? photoEncryption,
     int repairedCount = 0,
+    String backupMode = 'local_only',
   }) async {
-    final allPhotos = await db.photosDao.getAllPhotos();
+    final (allPhotos, backupStateRows) = await (
+      db.photosDao.getAllPhotos(),
+      db.photoBackupDao.getAllStates(),
+    ).wait;
+    final backupStates = {for (final s in backupStateRows) s.photoId: s};
     final reader = photoEncryption ?? PhotoEncryptionService.passthrough();
     final mainFiles = [
       for (final photo in allPhotos) photoPaths.resolveMainFile(photo),
@@ -172,18 +188,34 @@ class PhotoHealthService {
     var missingLocal = 0;
     var missingWithCloud = 0;
     var missingUnrecoverable = 0;
+    var backedUpCount = 0;
+    var pendingBackupCount = 0;
+    var failedBackupCount = 0;
+    var unrecoverableCount = 0;
 
     for (var i = 0; i < allPhotos.length; i++) {
+      final photo = allPhotos[i];
+      final hasCloud = photo.cloudUrl?.trim().isNotEmpty ?? false;
       if (readable[i]) {
         presentLocal++;
       } else {
         missingLocal++;
-        final hasCloud = allPhotos[i].cloudUrl?.trim().isNotEmpty ?? false;
         if (hasCloud) {
           missingWithCloud++;
         } else {
           missingUnrecoverable++;
         }
+      }
+
+      final state = backupStates[photo.id]?.state;
+      if (state == PhotoBackupStatus.unrecoverable) {
+        unrecoverableCount++;
+      } else if (state == PhotoBackupStatus.failed) {
+        failedBackupCount++;
+      } else if (state == PhotoBackupStatus.backedUp || hasCloud) {
+        backedUpCount++;
+      } else {
+        pendingBackupCount++;
       }
     }
 
@@ -195,6 +227,11 @@ class PhotoHealthService {
       missingLocal: missingLocal,
       missingWithCloud: missingWithCloud,
       missingUnrecoverable: missingUnrecoverable,
+      backedUpCount: backedUpCount,
+      pendingBackupCount: pendingBackupCount,
+      failedBackupCount: failedBackupCount,
+      unrecoverableCount: unrecoverableCount,
+      backupMode: backupMode,
     );
   }
 
@@ -208,7 +245,11 @@ class PhotoHealthService {
     int repairedCount = 0,
     String? uid,
     bool? emitUnrecoverableOnStartup,
+    String? backupMode,
   }) async {
+    final resolvedMode =
+        backupMode ??
+        ((uid != null && uid.isNotEmpty) ? 'cloud' : 'local_only');
     final PhotoHealthSnapshot snapshot;
     try {
       snapshot = await computeSnapshot(
@@ -217,6 +258,7 @@ class PhotoHealthService {
         trigger: trigger,
         photoEncryption: photoEncryption,
         repairedCount: repairedCount,
+        backupMode: resolvedMode,
       );
     } catch (e) {
       unawaited(
@@ -258,6 +300,11 @@ class PhotoHealthService {
           'missing_cloud': '${snapshot.missingWithCloud}',
           'missing_unrecoverable': '${snapshot.missingUnrecoverable}',
           'all_visible': '${snapshot.allVisible}',
+          'backed_up': '${snapshot.backedUpCount}',
+          'pending_backup': '${snapshot.pendingBackupCount}',
+          'failed_backup': '${snapshot.failedBackupCount}',
+          'unrecoverable': '${snapshot.unrecoverableCount}',
+          'backup_mode': snapshot.backupMode,
         },
       ),
     );
@@ -299,6 +346,15 @@ class PhotoHealthService {
         'photos_missing_local_count',
         snapshot.missingLocal,
       );
+      await _telemetry.setCustomKey(
+        'photos_backed_up_count',
+        snapshot.backedUpCount,
+      );
+      await _telemetry.setCustomKey(
+        'photos_failed_backup_count',
+        snapshot.failedBackupCount,
+      );
+      await _telemetry.setCustomKey('photos_backup_mode', snapshot.backupMode);
 
       final canEmitOnStartup =
           emitUnrecoverableOnStartup ?? (uid == null || uid.isEmpty);
@@ -341,6 +397,11 @@ class PhotoHealthService {
         'missing_with_cloud': snapshot.missingWithCloud,
         'missing_unrecoverable': snapshot.missingUnrecoverable,
         'all_visible': snapshot.allVisible ? 1 : 0,
+        'backed_up_count': snapshot.backedUpCount,
+        'pending_backup_count': snapshot.pendingBackupCount,
+        'failed_backup_count': snapshot.failedBackupCount,
+        'unrecoverable_count': snapshot.unrecoverableCount,
+        'backup_mode': snapshot.backupMode,
       });
     } catch (e) {
       if (!TelemetryService.isExpectedOfflineError(e)) {
@@ -387,6 +448,11 @@ class PhotoHealthService {
             'missingWithCloud': snapshot.missingWithCloud,
             'missingUnrecoverable': snapshot.missingUnrecoverable,
             'allVisible': snapshot.allVisible,
+            'backedUpCount': snapshot.backedUpCount,
+            'pendingBackupCount': snapshot.pendingBackupCount,
+            'failedBackupCount': snapshot.failedBackupCount,
+            'unrecoverableCount': snapshot.unrecoverableCount,
+            'backupMode': snapshot.backupMode,
           }, SetOptions(merge: true));
     } catch (e) {
       if (!TelemetryService.isExpectedOfflineError(e)) {

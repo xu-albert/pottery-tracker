@@ -16,9 +16,14 @@ import 'tables/piece_glazes_table.dart';
 import 'tables/tag_options_table.dart';
 import 'tables/piece_tags_table.dart';
 import 'tables/deleted_junctions_table.dart';
+import 'tables/photo_backup_states_table.dart';
+import 'tables/piece_trash_table.dart';
+import 'tables/photo_trash_table.dart';
 import 'daos/pieces_dao.dart';
 import 'daos/photos_dao.dart';
 import 'daos/materials_dao.dart';
+import 'daos/photo_backup_dao.dart';
+import 'daos/trash_dao.dart';
 
 part 'database.g.dart';
 
@@ -32,8 +37,11 @@ part 'database.g.dart';
     TagOptions,
     PieceTags,
     DeletedJunctions,
+    PhotoBackupStates,
+    PieceTrash,
+    PhotoTrash,
   ],
-  daos: [PiecesDao, PhotosDao, MaterialsDao],
+  daos: [PiecesDao, PhotosDao, MaterialsDao, PhotoBackupDao, TrashDao],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.executor);
@@ -97,7 +105,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -229,6 +237,11 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 9) {
         await migrator.addColumn(pieces, pieces.displayDate);
+      }
+      if (from < 10) {
+        await migrator.createTable(photoBackupStates);
+        await migrator.createTable(pieceTrash);
+        await migrator.createTable(photoTrash);
       }
     },
   );

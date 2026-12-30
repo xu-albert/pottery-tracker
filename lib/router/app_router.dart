@@ -15,6 +15,7 @@ import '../features/settings/screens/settings_screen.dart';
 import '../features/settings/screens/manage_clays_screen.dart';
 import '../features/settings/screens/manage_glazes_screen.dart';
 import '../features/settings/screens/manage_tags_screen.dart';
+import '../features/trash/screens/recently_deleted_screen.dart';
 import '../features/create_piece/screens/create_piece_screen.dart';
 import '../features/piece_detail/screens/piece_detail_screen.dart';
 import '../features/piece_detail/screens/archived_piece_detail_screen.dart';
@@ -322,6 +323,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/settings/tags',
         builder: (context, state) => const ManageTagsScreen(),
+      ),
+      GoRoute(
+        path: '/settings/recently-deleted',
+        builder: (context, state) => const RecentlyDeletedScreen(),
       ),
       GoRoute(
         path: '/piece/:id',

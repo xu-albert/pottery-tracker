@@ -38,6 +38,19 @@ class PhotoMigrationResult {
   final bool aborted;
 }
 
+/// Result of inspecting a single local photo file off the UI isolate.
+class PhotoFileInspection {
+  const PhotoFileInspection({
+    required this.readable,
+    required this.validJpeg,
+    this.contentSha256,
+  });
+
+  final bool readable;
+  final bool validJpeg;
+  final String? contentSha256;
+}
+
 /// Encrypts and decrypts local pottery photo files stored under `Documents/photos/`.
 ///
 /// Keys are derived deterministically via HKDF-SHA256 from the active SQLCipher
@@ -135,6 +148,20 @@ class PhotoEncryptionService {
     _keyFingerprint = fpBytes
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
+  }
+
+  /// Minimum byte length of a valid sanitized JPEG accepted for encryption
+  /// and Cloud Storage upload (matches `storage.rules` `size > 100`).
+  static const int minValidJpegBytes = 101;
+
+  /// Returns true when [bytes] are longer than 100 bytes and carry standard
+  /// JPEG SOI (`0xFF 0xD8`) and EOI (`0xFF 0xD9`) markers.
+  static bool isValidJpegBytes(Uint8List bytes) {
+    if (bytes.length < minValidJpegBytes) return false;
+    return bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[bytes.length - 2] == 0xFF &&
+        bytes[bytes.length - 1] == 0xD9;
   }
 
   /// Returns true when [bytes] begin with the `PTE1` envelope magic.
@@ -264,6 +291,20 @@ class PhotoEncryptionService {
     ));
   }
 
+  /// Decrypts (when encrypted), validates JPEG SOI/EOI markers, and computes
+  /// SHA-256 digests of [files] off the UI isolate for non-blocking backfill.
+  Future<List<PhotoFileInspection>> inspectPhotoFiles(List<File> files) async {
+    if (files.isEmpty) return const [];
+    final paths = [for (final file in files) file.path];
+    final encKey = _encKey == null ? null : Uint8List.fromList(_encKey!);
+    final macKey = _macKey == null ? null : Uint8List.fromList(_macKey!);
+    return compute(_inspectPhotoFilesInIsolate, (
+      paths: paths,
+      encKey: encKey,
+      macKey: macKey,
+    ));
+  }
+
   static bool _canReadFileWithMacKeySync(File file, Uint8List? macKey) {
     try {
       final stat = file.statSync();
@@ -358,6 +399,12 @@ class PhotoEncryptionService {
               if (plainBytes.isEmpty) continue;
               if (isEncryptedBytes(plainBytes)) {
                 alreadyEncrypted++;
+                continue;
+              }
+              if (!isValidJpegBytes(plainBytes)) {
+                // Never wrap corrupt non-JPEG bytes into a valid-HMAC PTE1
+                // envelope; leaving them unencrypted lets healing detect them.
+                failed++;
                 continue;
               }
               final cipherBytes = encrypt(plainBytes);
@@ -568,4 +615,81 @@ List<bool> _verifyFilesReadableInIsolate(
         args.macKey,
       ),
   ];
+}
+
+List<PhotoFileInspection> _inspectPhotoFilesInIsolate(
+  ({List<String> paths, Uint8List? encKey, Uint8List? macKey}) args,
+) {
+  final results = <PhotoFileInspection>[];
+  for (final path in args.paths) {
+    final file = File(path);
+    try {
+      final stat = file.statSync();
+      if (stat.type != FileSystemEntityType.file || stat.size == 0) {
+        results.add(
+          const PhotoFileInspection(readable: false, validJpeg: false),
+        );
+        continue;
+      }
+      final raw = file.readAsBytesSync();
+      final Uint8List plain;
+      if (PhotoEncryptionService.isEncryptedBytes(raw)) {
+        final encKey = args.encKey;
+        final macKey = args.macKey;
+        if (encKey == null ||
+            macKey == null ||
+            raw.length <= PhotoEncryptionService.overheadLength) {
+          results.add(
+            const PhotoFileInspection(readable: false, validJpeg: false),
+          );
+          continue;
+        }
+        final payloadEnd = raw.length - PhotoEncryptionService.tagLength;
+        final expectedTag = Hmac(
+          sha256,
+          macKey,
+        ).convert(Uint8List.sublistView(raw, 0, payloadEnd)).bytes;
+        final actualTag = Uint8List.sublistView(raw, payloadEnd);
+        if (!PhotoEncryptionService._constantTimeEquals(
+          expectedTag,
+          actualTag,
+        )) {
+          results.add(
+            const PhotoFileInspection(readable: false, validJpeg: false),
+          );
+          continue;
+        }
+        final nonce = Uint8List.sublistView(
+          raw,
+          PhotoEncryptionService.magic.length,
+          PhotoEncryptionService.headerLength,
+        );
+        final ciphertext = Uint8List.sublistView(
+          raw,
+          PhotoEncryptionService.headerLength,
+          payloadEnd,
+        );
+        plain = PhotoEncryptionService.chacha20Xor(
+          encKey,
+          nonce,
+          1,
+          ciphertext,
+        );
+      } else {
+        plain = raw;
+      }
+      final valid = PhotoEncryptionService.isValidJpegBytes(plain);
+      final digest = valid ? sha256.convert(plain).toString() : null;
+      results.add(
+        PhotoFileInspection(
+          readable: true,
+          validJpeg: valid,
+          contentSha256: digest,
+        ),
+      );
+    } catch (_) {
+      results.add(const PhotoFileInspection(readable: false, validJpeg: false));
+    }
+  }
+  return results;
 }
