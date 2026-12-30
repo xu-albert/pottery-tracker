@@ -233,6 +233,84 @@ void main() {
 
   group('PhotoHealthService.report', () {
     test(
+      'forwards photoEncryption so active-key encrypted files are present and '
+      'wrong-key or 0-byte files are reported as missingLocal',
+      () async {
+        final activeEnc = PhotoEncryptionService(
+          masterKey: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+        );
+        final wrongEnc = PhotoEncryptionService(
+          masterKey: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+        );
+        final sampleJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]);
+
+        await seedPiece('piece-1');
+        await seedPhoto(
+          id: 'ph-ok',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-ok'),
+        );
+        photoPaths.mainFile('piece-1', 'ph-ok')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(activeEnc.encrypt(sampleJpeg));
+
+        await seedPhoto(
+          id: 'ph-wrong',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-wrong'),
+          cloudUrl: 'https://example.com/ph-wrong.jpg',
+        );
+        photoPaths.mainFile('piece-1', 'ph-wrong')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+
+        await seedPhoto(
+          id: 'ph-empty',
+          pieceId: 'piece-1',
+          localPath: PhotoPaths.relativeMainPath('piece-1', 'ph-empty'),
+        );
+        photoPaths.mainFile('piece-1', 'ph-empty')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(const []);
+
+        final firestore = FakeFirebaseFirestore();
+        final analyticsEvents = <Map<String, Object>>[];
+        final service = PhotoHealthService(
+          isFirebaseReady: () => true,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, params) => analyticsEvents.add(params),
+          firestore: firestore,
+          packageInfoLoader: () async => fakePackageInfo(),
+          platformResolver: () => 'ios',
+        );
+
+        final snapshot = await service.report(
+          db: db,
+          photoPaths: photoPaths,
+          photoEncryption: activeEnc,
+          trigger: PhotoHealthTrigger.startup,
+          uid: 'user-1',
+        );
+
+        expect(snapshot, isNotNull);
+        expect(snapshot!.presentLocal, 1);
+        expect(snapshot.missingLocal, 2);
+        expect(snapshot.missingWithCloud, 1);
+        expect(snapshot.missingUnrecoverable, 1);
+        expect(snapshot.allVisible, isFalse);
+        expect(analyticsEvents.single['present_local'], 1);
+        expect(analyticsEvents.single['missing_local'], 2);
+        expect(analyticsEvents.single['all_visible'], 0);
+        final doc = await firestore
+            .doc('users/user-1/diagnostics/photo_health')
+            .get();
+        expect(doc.data()!['presentLocal'], 1);
+        expect(doc.data()!['missingLocal'], 2);
+        expect(doc.data()!['allVisible'], isFalse);
+      },
+    );
+
+    test(
       'emits zero-PII telemetry to Analytics, Firestore, and Crashlytics when signed in',
       () async {
         await seedPiece('piece-secret-title');

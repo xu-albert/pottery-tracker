@@ -20,7 +20,7 @@ class ArchiveThumbnail extends ConsumerWidget {
     final photoEncryption = ref.watch(photoEncryptionProvider);
     final coverPhoto = piece.coverPhoto;
     final coverFile = coverPhoto != null
-        ? photoPaths.resolveDisplayFile(coverPhoto, encryption: photoEncryption)
+        ? photoPaths.resolveDisplayFile(coverPhoto)
         : null;
     final mainFile = coverPhoto != null
         ? photoPaths.resolveMainFile(coverPhoto)

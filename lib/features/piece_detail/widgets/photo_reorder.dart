@@ -124,10 +124,7 @@ class _PhotoReorderScreenState extends ConsumerState<PhotoReorderScreen> {
             },
             itemBuilder: (context, index) {
               final photo = _photos[index];
-              final file = photoPaths.resolveDisplayFile(
-                photo,
-                encryption: photoEncryption,
-              );
+              final file = photoPaths.resolveDisplayFile(photo);
               final mainFile = photoPaths.resolveMainFile(photo);
               Widget brokenTile() => Container(
                 color: AppColors.peach.withValues(alpha: 0.3),

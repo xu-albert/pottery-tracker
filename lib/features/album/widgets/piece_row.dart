@@ -287,10 +287,7 @@ class _ScrollablePhotoRowState extends State<_ScrollablePhotoRow> {
             separatorBuilder: (_, _) => const SizedBox(width: AppSizes.sm),
             itemBuilder: (context, index) {
               final photo = widget.photos[index];
-              final file = widget.photoPaths.resolveDisplayFile(
-                photo,
-                encryption: widget.photoEncryption,
-              );
+              final file = widget.photoPaths.resolveDisplayFile(photo);
               final mainFile = widget.photoPaths.resolveMainFile(photo);
               return ClipRRect(
                 borderRadius: BorderRadius.circular(AppSizes.radiusSm),

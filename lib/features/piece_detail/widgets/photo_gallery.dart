@@ -68,10 +68,7 @@ class PhotoGallery extends ConsumerWidget {
           }
 
           final photo = photos[index];
-          final displayFile = photoPaths.resolveDisplayFile(
-            photo,
-            encryption: photoEncryption,
-          );
+          final displayFile = photoPaths.resolveDisplayFile(photo);
           final fullFile = photoPaths.resolveMainFile(photo);
           return GestureDetector(
             onTap: () {

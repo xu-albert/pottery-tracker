@@ -243,6 +243,25 @@ void main() {
       expect(service.canReadFileSync(validEnc), isTrue);
       expect(service.canReadFileSync(otherKeyEnc), isFalse);
       expect(service.canReadFileSync(tamperedEnc), isFalse);
+
+      // Isolate-offloaded batch check matches sync check across all file states.
+      expect(
+        await service.canReadFiles([
+          missing,
+          emptyFile,
+          emptyEnc,
+          plainFile,
+          validEnc,
+          otherKeyEnc,
+          tamperedEnc,
+        ]),
+        [false, false, false, true, true, false, false],
+      );
+      expect(await passthrough.canReadFiles([emptyFile, plainFile, validEnc]), [
+        false,
+        true,
+        false,
+      ]);
     });
 
     test('migratePlaintextPhotos encrypts legacy JPEGs atomically, is '

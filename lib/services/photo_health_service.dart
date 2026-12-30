@@ -164,17 +164,21 @@ class PhotoHealthService {
   }) async {
     final allPhotos = await db.photosDao.getAllPhotos();
     final reader = photoEncryption ?? PhotoEncryptionService.passthrough();
+    final mainFiles = [
+      for (final photo in allPhotos) photoPaths.resolveMainFile(photo),
+    ];
+    final readable = await reader.canReadFiles(mainFiles);
     var presentLocal = 0;
     var missingLocal = 0;
     var missingWithCloud = 0;
     var missingUnrecoverable = 0;
 
-    for (final photo in allPhotos) {
-      if (reader.canReadFileSync(photoPaths.resolveMainFile(photo))) {
+    for (var i = 0; i < allPhotos.length; i++) {
+      if (readable[i]) {
         presentLocal++;
       } else {
         missingLocal++;
-        final hasCloud = photo.cloudUrl?.trim().isNotEmpty ?? false;
+        final hasCloud = allPhotos[i].cloudUrl?.trim().isNotEmpty ?? false;
         if (hasCloud) {
           missingWithCloud++;
         } else {

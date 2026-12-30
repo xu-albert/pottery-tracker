@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
@@ -15,10 +16,12 @@ import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/orphan_photo_sweeper_provider.dart';
+import 'package:pottery_tracker/providers/photo_encryption_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/providers/telemetry_provider.dart';
 import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
+import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
@@ -2259,6 +2262,124 @@ void main() {
         expect(doc.data()!['totalPhotos'], 1);
         expect(doc.data()!['presentLocal'], 1);
         expect(doc.data()!['allVisible'], isTrue);
+      },
+    );
+
+    test(
+      'syncStateProvider post_sync photo_health uses photoEncryptionProvider '
+      'to distinguish active-key encrypted and wrong-key PTE1 files',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync('sync_enc_health_');
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final activeEnc = PhotoEncryptionService(
+          masterKey: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+        );
+        final wrongEnc = PhotoEncryptionService(
+          masterKey: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+        );
+        final sampleJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]);
+        final now = DateTime.utc(2026, 12, 30, 10);
+        final photoPaths = PhotoPaths(docs.path);
+
+        await db.piecesDao.insertPiece(
+          PiecesCompanion.insert(id: 'p1', createdAt: now, updatedAt: now),
+        );
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'ph-ok',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'ph-ok'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        photoPaths.mainFile('p1', 'ph-ok')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(activeEnc.encrypt(sampleJpeg));
+
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'ph-wrong',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'ph-wrong'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        photoPaths.mainFile('p1', 'ph-wrong')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+
+        final firestore = FakeFirebaseFirestore();
+        final health = PhotoHealthService(
+          isFirebaseReady: () => true,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, _) {},
+          firestore: firestore,
+          packageInfoLoader: () async => PackageInfo(
+            appName: 'Potter Journal',
+            packageName: 'com.albertxu.potterytracker',
+            version: '1.2.6',
+            buildNumber: '31',
+          ),
+          platformResolver: () => 'ios',
+        );
+
+        final syncService = MockSyncService();
+        final queue = MockSyncQueue();
+        when(
+          () => syncService.getLocalDataOwner(),
+        ).thenAnswer((_) async => null);
+        when(
+          () => syncService.getDeviceContested(),
+        ).thenAnswer((_) async => false);
+        when(
+          () => syncService.setLocalDataOwner(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.checkServerReachability(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.getLastPulledAt(any()),
+        ).thenAnswer((_) async => now);
+        when(
+          () => syncService.pullChangedSince(any()),
+        ).thenAnswer((_) async {});
+        when(
+          () => syncService.pendingPhotoUploadIds(),
+        ).thenAnswer((_) async => const <String>{});
+        when(() => queue.getAll()).thenAnswer((_) async => const []);
+        when(() => queue.pendingCount).thenAnswer((_) async => 0);
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            photoEncryptionProvider.overrideWithValue(activeEnc),
+            photoHealthServiceProvider.overrideWithValue(health),
+            authProvider.overrideWith((_) => AuthNotifier.withState(_signedIn)),
+            syncQueueProvider.overrideWithValue(queue),
+            syncServiceProvider.overrideWithValue(syncService),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        container.read(syncStateProvider);
+        await _settle();
+
+        final doc = await firestore
+            .doc('users/user-1/diagnostics/photo_health')
+            .get();
+        expect(doc.exists, isTrue);
+        expect(doc.data()!['trigger'], 'post_sync');
+        expect(doc.data()!['presentLocal'], 1);
+        expect(doc.data()!['missingLocal'], 1);
+        expect(doc.data()!['allVisible'], isFalse);
       },
     );
 

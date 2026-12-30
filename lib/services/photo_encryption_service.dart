@@ -249,15 +249,31 @@ class PhotoEncryptionService {
   /// file or an encrypted photo left behind from another key (or truncated on
   /// disk) is treated as unreadable and healed from Cloud Storage rather than
   /// left broken on screen.
-  bool canReadFileSync(File file) {
-    if (!file.existsSync()) return false;
+  bool canReadFileSync(File file) => _canReadFileWithMacKeySync(file, _macKey);
+
+  /// Verifies readability of [files] off the UI isolate via [compute] so
+  /// startup and post-sync health checks never stall rendering on large
+  /// encrypted libraries.
+  Future<List<bool>> canReadFiles(List<File> files) async {
+    if (files.isEmpty) return const [];
+    final paths = [for (final file in files) file.path];
+    final macKey = _macKey == null ? null : Uint8List.fromList(_macKey!);
+    return compute(_verifyFilesReadableInIsolate, (
+      paths: paths,
+      macKey: macKey,
+    ));
+  }
+
+  static bool _canReadFileWithMacKeySync(File file, Uint8List? macKey) {
     try {
-      if (file.lengthSync() == 0) return false;
+      final stat = file.statSync();
+      if (stat.type == FileSystemEntityType.notFound || stat.size == 0) {
+        return false;
+      }
     } on FileSystemException {
       return false;
     }
     if (!isEncryptedFileSync(file)) return true;
-    final macKey = _macKey;
     if (macKey == null) return false;
     try {
       final data = file.readAsBytesSync();
@@ -540,4 +556,16 @@ class PhotoEncryptionService {
     }
     return diff == 0;
   }
+}
+
+List<bool> _verifyFilesReadableInIsolate(
+  ({List<String> paths, Uint8List? macKey}) args,
+) {
+  return [
+    for (final path in args.paths)
+      PhotoEncryptionService._canReadFileWithMacKeySync(
+        File(path),
+        args.macKey,
+      ),
+  ];
 }

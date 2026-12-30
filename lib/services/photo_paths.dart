@@ -89,7 +89,8 @@ class PhotoPaths {
 
   static bool _isNonEmptyFileSync(File file) {
     try {
-      return file.existsSync() && file.lengthSync() > 0;
+      final stat = file.statSync();
+      return stat.type != FileSystemEntityType.notFound && stat.size > 0;
     } on FileSystemException {
       return false;
     }
