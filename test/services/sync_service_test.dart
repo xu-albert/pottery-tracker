@@ -2095,7 +2095,7 @@ void main() {
       expect(mainFile.existsSync(), isTrue);
       expect(mainFile.readAsBytesSync(), bytes);
       expect(thumbFile.existsSync(), isTrue);
-      expect(thumbFile.readAsBytesSync(), [0xAA, 11, 22, 33]);
+      expect(thumbFile.readAsBytesSync(), [0xAA, ...bytes]);
 
       final updated = (await db.photosDao.getPhotoById('ph1'))!;
       expect(updated.localPath, 'photos/p1/ph1.jpg');
