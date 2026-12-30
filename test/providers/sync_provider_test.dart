@@ -2191,10 +2191,14 @@ void main() {
 
         final firestore = FakeFirebaseFirestore();
         final analyticsEvents = <Map<String, Object>>[];
+        final healthReported = Completer<void>();
         final health = PhotoHealthService(
           isFirebaseReady: () => true,
           telemetry: TelemetryService(isFirebaseReady: () => false),
-          logAnalyticsEvent: (_, params) => analyticsEvents.add(params),
+          logAnalyticsEvent: (_, params) {
+            analyticsEvents.add(params);
+            if (!healthReported.isCompleted) healthReported.complete();
+          },
           firestore: firestore,
           packageInfoLoader: () async => PackageInfo(
             appName: 'Potter Journal',
@@ -2244,6 +2248,7 @@ void main() {
         addTearDown(container.dispose);
 
         container.read(syncStateProvider);
+        await healthReported.future.timeout(const Duration(seconds: 5));
         await _settle();
 
         expect(container.read(syncStateProvider).status, SyncStatus.idle);
