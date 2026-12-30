@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show debugPrint;
 
+import '../database/daos/photo_backup_dao.dart';
 import '../database/daos/photos_dao.dart';
 import '../database/daos/pieces_dao.dart';
+import '../database/daos/trash_dao.dart';
 import '../database/database.dart';
 import '../models/piece_stage.dart';
 import '../models/untitled_title.dart';
@@ -24,6 +26,8 @@ class PieceWriter {
   final PhotosDao _photos;
   final ImageService _images;
   final SyncTrigger _sync;
+  final TrashDao? _trash;
+  final PhotoBackupDao? _photoBackup;
   final DateTime Function() _now;
   final InFlightPhotoTracker? _inFlight;
   final void Function()? _onCleanupFailed;
@@ -34,6 +38,8 @@ class PieceWriter {
     required PhotosDao photosDao,
     required ImageService imageService,
     required SyncTrigger syncTrigger,
+    TrashDao? trashDao,
+    PhotoBackupDao? photoBackupDao,
     DateTime Function()? now,
     InFlightPhotoTracker? inFlightTracker,
     void Function()? onCleanupFailed,
@@ -42,6 +48,8 @@ class PieceWriter {
        _photos = photosDao,
        _images = imageService,
        _sync = syncTrigger,
+       _trash = trashDao,
+       _photoBackup = photoBackupDao,
        _now = now ?? DateTime.now,
        _inFlight = inFlightTracker,
        _onCleanupFailed = onCleanupFailed,
@@ -73,6 +81,11 @@ class PieceWriter {
         );
         for (var i = 0; i < photos.length; i++) {
           await _photos.insertPhoto(_photoRow(pieceId, photos[i], i, now));
+          if (_photoBackup != null) {
+            await _photoBackup.upsertState(
+              PhotoBackupStatesCompanion.insert(photoId: photos[i].photoId),
+            );
+          }
         }
       });
     });
@@ -90,9 +103,14 @@ class PieceWriter {
     required ImageResult photo,
     required int sortOrder,
   }) async {
-    await _adoptOrDiscard(pieceId, [
-      photo,
-    ], () => _photos.insertPhoto(_photoRow(pieceId, photo, sortOrder, _now())));
+    await _adoptOrDiscard(pieceId, [photo], () async {
+      await _photos.insertPhoto(_photoRow(pieceId, photo, sortOrder, _now()));
+      if (_photoBackup != null) {
+        await _photoBackup.upsertState(
+          PhotoBackupStatesCompanion.insert(photoId: photo.photoId),
+        );
+      }
+    });
     await _sync.afterPhotoWrite(photo.photoId, includeFile: true);
   }
 
@@ -136,14 +154,47 @@ class PieceWriter {
     await _sync.afterPieceWrite(pieceId);
   }
 
-  /// Deletes one photo and its files. Pass the piece's current
-  /// [coverPhotoId] to have the cover move to the top-sorted remaining photo
-  /// when the deleted one was the cover.
+  /// Deletes one photo. When [TrashDao] is configured, moves it to Recently
+  /// Deleted for 30 days while retaining its local file and Cloud Storage blob;
+  /// otherwise removes it immediately. Pass the piece's current [coverPhotoId]
+  /// to have the cover move to the top-sorted remaining photo when the deleted
+  /// one was the cover.
   Future<void> deletePhoto({
     required String pieceId,
     required String photoId,
     String? coverPhotoId,
   }) async {
+    final trash = _trash;
+    if (trash != null) {
+      await trash.trashPhoto(photoId, pieceId, trashedAt: _now());
+      await _sync.afterPhotoWrite(photoId);
+      if (coverPhotoId == photoId) {
+        final remaining = await _photos.getPhotosForPiece(pieceId);
+        await setCoverPhoto(
+          pieceId,
+          remaining.isNotEmpty ? remaining.first.id : null,
+        );
+      }
+      return;
+    }
+
+    await permanentlyDeletePhoto(
+      pieceId: pieceId,
+      photoId: photoId,
+      coverPhotoId: coverPhotoId,
+    );
+  }
+
+  /// Permanently removes a single photo, its backup/trash metadata, local
+  /// files, and queues immediate cloud deletion (Firestore tombstone + Storage
+  /// blob removal).
+  Future<void> permanentlyDeletePhoto({
+    required String pieceId,
+    required String photoId,
+    String? coverPhotoId,
+  }) async {
+    await _trash?.restorePhoto(photoId);
+    await _photoBackup?.deleteState(photoId);
     await _photos.deletePhoto(photoId);
     // Queued before the files go: with the row already deleted, a file error
     // must not stop the cloud copy from being deleted too.
@@ -159,6 +210,25 @@ class PieceWriter {
     }
   }
 
+  /// Restores a standalone photo from Recently Deleted back to its piece.
+  ///
+  /// Refuses to restore if the photo or its parent piece is missing, or if the
+  /// parent piece itself is still in Recently Deleted. Re-attaches
+  /// `coverPhotoId` when the piece currently has no cover photo.
+  Future<void> restorePhoto(String photoId) async {
+    final trash = _trash;
+    if (trash == null) return;
+    final photo = await _photos.getPhotoById(photoId);
+    if (photo == null) return;
+    final piece = await _pieces.getPieceById(photo.pieceId);
+    if (piece == null || await trash.isPieceTrashed(photo.pieceId)) return;
+    await trash.restorePhoto(photoId);
+    await _sync.afterPhotoWrite(photoId);
+    if (piece.coverPhotoId == null) {
+      await setCoverPhoto(photo.pieceId, photoId);
+    }
+  }
+
   /// Stores [orderedIds] as the new display order, first photo on top.
   Future<void> reorderPhotos(List<String> orderedIds) async {
     final updates = <({String id, int sortOrder})>[
@@ -171,16 +241,138 @@ class PieceWriter {
     }
   }
 
-  /// Deletes a piece, all of its photo rows and their files.
+  /// Deletes a piece. When [TrashDao] is configured, moves the piece and its
+  /// active photos to Recently Deleted for 30 days while preserving local files
+  /// and Cloud Storage blobs; otherwise permanently deletes immediately.
+  ///
+  /// Bumps `pieces.updatedAt` so `SyncService._mergeRemoteDoc`'s mid-pull guard
+  /// protects the trashed state, and preserves any pre-existing standalone
+  /// `photo_trash` rows so previously deleted photos keep their original expiry
+  /// and are not resurrected if the piece is later restored.
   Future<void> deletePiece(String pieceId) async {
-    final photos = await _photos.getPhotosForPiece(pieceId);
+    final trash = _trash;
+    if (trash != null) {
+      final now = _now();
+      final photos = await _photos.getPhotosForPiece(
+        pieceId,
+        includeTrashed: true,
+      );
+      final newlyTrashedPhotoIds = <String>[];
+      await trash.trashPiece(pieceId, trashedAt: now);
+      for (final photo in photos) {
+        if (!await trash.isPhotoTrashed(photo.id)) {
+          await trash.trashPhoto(photo.id, pieceId, trashedAt: now);
+          newlyTrashedPhotoIds.add(photo.id);
+        }
+      }
+      await _pieces.updatePiece(
+        PiecesCompanion(id: Value(pieceId), updatedAt: Value(now)),
+      );
+      await _sync.afterPieceWrite(pieceId);
+      for (final photoId in newlyTrashedPhotoIds) {
+        await _sync.afterPhotoWrite(photoId);
+      }
+      return;
+    }
+
+    await permanentlyDeletePiece(pieceId);
+  }
+
+  /// Restores a piece and the photos that were trashed with it (never
+  /// resurrecting standalone photos that were explicitly deleted before the
+  /// piece was trashed). Bumps `pieces.updatedAt` for the mid-pull sync guard.
+  Future<void> restorePiece(String pieceId) async {
+    final trash = _trash;
+    if (trash == null) return;
+    final pieceTrashEntry = await trash.getPieceTrashEntry(pieceId);
+    if (pieceTrashEntry == null) return;
+    final now = _now();
+    final photos = await _photos.getPhotosForPiece(
+      pieceId,
+      includeTrashed: true,
+    );
+    final restoredPhotoIds = <String>[];
+    await trash.restorePiece(pieceId);
+    for (final photo in photos) {
+      final photoTrashEntry = await trash.getPhotoTrashEntry(photo.id);
+      if (photoTrashEntry != null &&
+          !photoTrashEntry.trashedAt.isBefore(pieceTrashEntry.trashedAt)) {
+        await trash.restorePhoto(photo.id);
+        restoredPhotoIds.add(photo.id);
+      }
+    }
+    await _pieces.updatePiece(
+      PiecesCompanion(id: Value(pieceId), updatedAt: Value(now)),
+    );
+    await _sync.afterPieceWrite(pieceId);
+    for (final photoId in restoredPhotoIds) {
+      await _sync.afterPhotoWrite(photoId);
+    }
+  }
+
+  /// Permanently deletes a piece, all of its photo rows, backup/trash rows,
+  /// and local files, queueing immediate cloud deletion.
+  Future<void> permanentlyDeletePiece(String pieceId) async {
+    final photos = await _photos.getPhotosForPiece(
+      pieceId,
+      includeTrashed: true,
+    );
     final photoIds = photos.map((p) => p.id).toList();
 
+    await _trash?.restorePiece(pieceId);
+    await _trash?.restorePhotosForPiece(pieceId);
+    await _photoBackup?.deleteStatesForPhotos(photoIds);
     await _photos.deletePhotosForPiece(pieceId);
     await _pieces.deletePiece(pieceId);
-    // Queued before the files go, as in [deletePhoto].
+    // Queued before the files go, as in [permanentlyDeletePhoto].
     await _sync.afterPieceDeletion(pieceId, photoIds);
     await _cleanUp(() => _images.deletePhotos(pieceId));
+  }
+
+  /// Permanently deletes every piece and standalone photo in Recently Deleted.
+  Future<void> emptyTrash() async {
+    final trash = _trash;
+    if (trash == null) return;
+    final trashedPieces = await trash.getAllTrashedPieces();
+    for (final entry in trashedPieces) {
+      await permanentlyDeletePiece(entry.pieceId);
+    }
+    final remainingPhotos = await trash.getAllTrashedPhotos();
+    for (final entry in remainingPhotos) {
+      await permanentlyDeletePhoto(
+        pieceId: entry.pieceId,
+        photoId: entry.photoId,
+      );
+    }
+  }
+
+  /// Permanently purges only items in Recently Deleted whose 30-day window has
+  /// elapsed at [now]. Active journal items are never touched.
+  Future<int> purgeExpiredTrash({DateTime? now}) async {
+    final trash = _trash;
+    if (trash == null) return 0;
+    final cutoff = now ?? _now();
+    var purged = 0;
+
+    final expiredPieces = await trash.getExpiredPieces(cutoff);
+    for (final entry in expiredPieces) {
+      await permanentlyDeletePiece(entry.pieceId);
+      purged++;
+    }
+
+    final expiredPhotos = await trash.getExpiredPhotos(cutoff);
+    for (final entry in expiredPhotos) {
+      if (await _photos.getPhotoById(entry.photoId) != null) {
+        await permanentlyDeletePhoto(
+          pieceId: entry.pieceId,
+          photoId: entry.photoId,
+        );
+        purged++;
+      } else {
+        await trash.restorePhoto(entry.photoId);
+      }
+    }
+    return purged;
   }
 
   /// Deletes files whose rows are already gone. The deletion the user asked

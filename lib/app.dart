@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n/app_localizations.dart';
 import 'core/theme/app_theme.dart';
+import 'providers/auth_provider.dart';
 import 'providers/database_provider.dart';
 import 'providers/orphan_photo_sweeper_provider.dart';
 import 'providers/photo_paths_provider.dart';
+import 'providers/piece_writer_provider.dart';
 import 'providers/sync_provider.dart';
 import 'router/app_router.dart';
 import 'services/orphan_photo_sweeper.dart';
@@ -23,14 +25,25 @@ class PotteryTrackerApp extends ConsumerStatefulWidget {
 
 class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
     with WidgetsBindingObserver {
+  bool _didStartupTrashPurge = false;
+  ProviderSubscription<AuthState>? _authSub;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _authSub = ref.listenManual<AuthState>(authProvider, (prev, next) {
+      if (!_didStartupTrashPurge && next.status == AuthStatus.authenticated) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_runStartupTrashPurge());
+        });
+      }
+    }, fireImmediately: true);
   }
 
   @override
   void dispose() {
+    _authSub?.close();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -39,6 +52,45 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_retryPendingOrphanSweep());
+      unawaited(_retryPendingPhotoUploads());
+      unawaited(_purgeExpiredTrash());
+    }
+  }
+
+  Future<void> _runStartupTrashPurge() async {
+    if (_didStartupTrashPurge) return;
+    final ran = await _purgeExpiredTrash();
+    if (ran) _didStartupTrashPurge = true;
+  }
+
+  Future<void> _retryPendingPhotoUploads() async {
+    if (!mounted || ref.read(deviceLockedProvider)) return;
+    final auth = ref.read(authProvider);
+    if (!auth.isSignedIn) return;
+    await ref
+        .read(syncStateProvider.notifier)
+        .retryPendingPhotoUploads(forceRetry: true);
+  }
+
+  Future<bool> _purgeExpiredTrash() async {
+    if (!mounted) return false;
+    final sweeper = ref.read(orphanPhotoSweeperProvider);
+    if (sweeper.isPaused || ref.read(deviceLockedProvider)) return false;
+    final auth = ref.read(authProvider);
+    if (auth.status != AuthStatus.authenticated) return false;
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted ||
+        sweeper.isPaused ||
+        ref.read(deviceLockedProvider) ||
+        ref.read(authProvider).status != AuthStatus.authenticated ||
+        prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+      return false;
+    }
+    try {
+      await ref.read(pieceWriterProvider).purgeExpiredTrash();
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 

@@ -1,10 +1,11 @@
 import 'package:drift/drift.dart';
 import '../database.dart';
+import '../tables/photo_trash_table.dart';
 import '../tables/photos_table.dart';
 
 part 'photos_dao.g.dart';
 
-@DriftAccessor(tables: [Photos])
+@DriftAccessor(tables: [Photos, PhotoTrash])
 class PhotosDao extends DatabaseAccessor<AppDatabase> with _$PhotosDaoMixin {
   PhotosDao(super.db);
 
@@ -20,17 +21,36 @@ class PhotosDao extends DatabaseAccessor<AppDatabase> with _$PhotosDaoMixin {
       (select(photos)..where((p) => p.id.equals(id))).getSingleOrNull();
 
   Stream<List<Photo>> watchPhotosForPiece(String pieceId) {
-    return (select(photos)
-          ..where((p) => p.pieceId.equals(pieceId))
-          ..orderBy([(p) => OrderingTerm.desc(p.sortOrder)]))
-        .watch();
+    final query =
+        select(photos).join([
+            leftOuterJoin(photoTrash, photoTrash.photoId.equalsExp(photos.id)),
+          ])
+          ..where(photos.pieceId.equals(pieceId) & photoTrash.photoId.isNull())
+          ..orderBy([OrderingTerm.desc(photos.sortOrder)]);
+    return query.watch().map(
+      (rows) => [for (final row in rows) row.readTable(photos)],
+    );
   }
 
-  Future<List<Photo>> getPhotosForPiece(String pieceId) {
-    return (select(photos)
-          ..where((p) => p.pieceId.equals(pieceId))
-          ..orderBy([(p) => OrderingTerm.desc(p.sortOrder)]))
-        .get();
+  Future<List<Photo>> getPhotosForPiece(
+    String pieceId, {
+    bool includeTrashed = false,
+  }) {
+    if (includeTrashed) {
+      return (select(photos)
+            ..where((p) => p.pieceId.equals(pieceId))
+            ..orderBy([(p) => OrderingTerm.desc(p.sortOrder)]))
+          .get();
+    }
+    final query =
+        select(photos).join([
+            leftOuterJoin(photoTrash, photoTrash.photoId.equalsExp(photos.id)),
+          ])
+          ..where(photos.pieceId.equals(pieceId) & photoTrash.photoId.isNull())
+          ..orderBy([OrderingTerm.desc(photos.sortOrder)]);
+    return query.get().then(
+      (rows) => [for (final row in rows) row.readTable(photos)],
+    );
   }
 
   Future<int> getNextSortOrder(String pieceId) async {
@@ -46,7 +66,15 @@ class PhotosDao extends DatabaseAccessor<AppDatabase> with _$PhotosDaoMixin {
   Future<void> deletePhotosForPiece(String pieceId) =>
       (delete(photos)..where((p) => p.pieceId.equals(pieceId))).go();
 
-  Future<List<Photo>> getAllPhotos() => select(photos).get();
+  Future<List<Photo>> getAllPhotos({bool includeTrashed = false}) {
+    if (includeTrashed) return select(photos).get();
+    final query = select(photos).join([
+      leftOuterJoin(photoTrash, photoTrash.photoId.equalsExp(photos.id)),
+    ])..where(photoTrash.photoId.isNull());
+    return query.get().then(
+      (rows) => [for (final row in rows) row.readTable(photos)],
+    );
+  }
 
   Future<void> updatePaths(
     List<({String id, String localPath, Value<String?> thumbnailPath})> updates,

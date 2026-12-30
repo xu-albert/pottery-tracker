@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/services/photo_encryption_service.dart';
+import '../helpers/fixtures.dart';
 
 Uint8List _fromHex(String hex) {
   final clean = hex.replaceAll(RegExp(r'\s+'), '');
@@ -273,8 +274,8 @@ void main() {
       final pieceDir = Directory(p.join(tempDir.path, 'photos', 'piece-1'))
         ..createSync(recursive: true);
 
-      final mainBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 10, 20]);
-      final thumbBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 30, 40]);
+      final mainBytes = makeValidJpegBytes(seed: 1);
+      final thumbBytes = makeValidJpegBytes(seed: 2);
 
       final mainFile = File(p.join(pieceDir.path, 'p1.jpg'))
         ..writeAsBytesSync(mainBytes);

@@ -287,6 +287,9 @@ Future<PhotoHealthSnapshot?> reportStartupPhotoHealth({
       : null;
   final emitUnrecoverableOnStartup =
       !hasUid && !hasLocalOwner && !deviceContested && !pendingWipe;
+  final backupMode = hasUid
+      ? 'cloud'
+      : (hasLocalOwner ? 'signed_out_owner' : 'local_only');
 
   return service.report(
     db: db,
@@ -296,6 +299,7 @@ Future<PhotoHealthSnapshot?> reportStartupPhotoHealth({
     repairedCount: repairedCount,
     uid: eligibleUid,
     emitUnrecoverableOnStartup: emitUnrecoverableOnStartup,
+    backupMode: backupMode,
   );
 }
 
@@ -418,6 +422,16 @@ Future<void> _runPotteryApp(AppDatabase db, {String? masterKey}) async {
       stack,
       context: 'startup.photo_path_repair',
       skipIfOffline: false,
+    );
+  }
+
+  // Reset any photo uploads interrupted mid-flight by a crash or app kill so
+  // the next sync/backfill picks them up automatically.
+  try {
+    await db.photoBackupDao.resetUploadingToPending();
+  } catch (error) {
+    debugPrint(
+      'Resetting interrupted photo uploads failed (non-fatal): $error',
     );
   }
 

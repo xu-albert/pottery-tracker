@@ -15,6 +15,7 @@ import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/fake_secure_storage.dart';
+import '../helpers/fixtures.dart';
 
 const _uid = 'u1';
 
@@ -866,7 +867,7 @@ void main() {
       await insertPiece(dbA, 'p1', at: t0);
       final file = File('${docsDir.path}/photos/p1/ph1.jpg')
         ..createSync(recursive: true)
-        ..writeAsBytesSync([1, 2, 3]);
+        ..writeAsBytesSync(makeValidJpegBytes());
       await dbA.photosDao.insertPhoto(
         PhotosCompanion(
           id: const Value('ph1'),

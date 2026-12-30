@@ -3,6 +3,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../database/daos/photo_backup_dao.dart';
+import '../database/database.dart';
 import '../services/material_writer.dart';
 import '../services/orphan_photo_sweeper.dart';
 import '../services/photo_health_service.dart';
@@ -17,6 +19,7 @@ import 'materials_provider.dart';
 import 'orphan_photo_sweeper_provider.dart';
 import 'photo_encryption_provider.dart';
 import 'photo_paths_provider.dart';
+import 'piece_writer_provider.dart';
 import 'telemetry_provider.dart';
 import 'transfer_provider.dart';
 
@@ -320,6 +323,8 @@ class SyncNotifier extends StateNotifier<SyncState> {
   Completer<void>? _owedSyncPaid;
   bool _queueProcessOwed = false;
   Timer? _processTimer;
+  Timer? _photoRetryTimer;
+  int? _autoBackfilledGeneration;
   Future<EraseLocalDataResult?>? _wipeInFlight;
 
   /// Deletes the Firebase account itself.
@@ -505,6 +510,8 @@ class SyncNotifier extends StateNotifier<SyncState> {
 
   void _clearOwedWork() {
     _processTimer?.cancel();
+    _photoRetryTimer?.cancel();
+    _photoRetryTimer = null;
     _queueProcessOwed = false;
     _syncOwed = false;
     _owedSyncForcesFull = false;
@@ -513,6 +520,183 @@ class SyncNotifier extends StateNotifier<SyncState> {
     if (paid != null && !paid.isCompleted) {
       paid.complete();
     }
+  }
+
+  /// Schedules a single retry timer derived from the earliest persisted
+  /// `nextRetryAt` among failed photo backup rows (never using a shared batch
+  /// counter). Cancelled on sign-out, wipe, dispose, or when no failed uploads
+  /// remain.
+  Future<void> _schedulePhotoRetry(_Session session) async {
+    if (!_canContinue(session)) return;
+    _photoRetryTimer?.cancel();
+    DateTime? earliest;
+    try {
+      earliest = await _syncService.earliestFailedPhotoRetryAt();
+    } catch (_) {
+      // Lightweight mocks in isolated tests may not stub earliestFailedPhotoRetryAt.
+      earliest = null;
+    }
+    if (!_canContinue(session)) return;
+    final now = _clock.now();
+    final Duration delay;
+    if (earliest != null) {
+      final remaining = earliest.difference(now);
+      delay = remaining.isNegative ? Duration.zero : remaining;
+    } else {
+      delay = SyncService.photoRetryBackoff.first;
+    }
+    _photoRetryTimer = _clock.runAfter(delay, () {
+      if (!_canContinue(session)) return;
+      unawaited(retryPendingPhotoUploads());
+    });
+  }
+
+  Future<void> _cancelPhotoRetryIfNoneFailed(_Session session) async {
+    if (!_canContinue(session)) return;
+    try {
+      final earliest = await _syncService.earliestFailedPhotoRetryAt();
+      if (earliest == null) {
+        _photoRetryTimer?.cancel();
+        _photoRetryTimer = null;
+      }
+    } catch (_) {}
+  }
+
+  /// Retries pending/failed photo uploads. Timer wakeups (`forceRetry: false`)
+  /// respect persisted `photo_backup_states.nextRetryAt` via
+  /// `getDueRetryPhotoIds`; `AppLifecycleState.resumed` passes
+  /// `forceRetry: true` to retry immediately.
+  Future<void> retryPendingPhotoUploads({bool forceRetry = false}) async {
+    if (_wiping || _syncing) return;
+    final auth = _ref.read(authProvider);
+    if (!auth.isSignedIn || auth.uid == null) return;
+    final _Session session = (uid: auth.uid!, generation: _generation);
+    if (forceRetry) {
+      _photoRetryTimer?.cancel();
+      _photoRetryTimer = null;
+      final pendingIds = await _syncService.pendingPhotoUploadIds();
+      if (!_canContinue(session) || pendingIds.isEmpty) return;
+      await syncNow();
+      return;
+    }
+
+    Set<String> dueIds;
+    try {
+      dueIds = await _syncService.getDueRetryPhotoIds(_clock.now());
+    } catch (_) {
+      dueIds = await _syncService.pendingPhotoUploadIds();
+    }
+    if (!_canContinue(session)) return;
+    if (dueIds.isEmpty) {
+      DateTime? earliest;
+      try {
+        earliest = await _syncService.earliestFailedPhotoRetryAt();
+      } catch (_) {
+        earliest = null;
+      }
+      if (earliest != null && _canContinue(session)) {
+        await _schedulePhotoRetry(session);
+      }
+      return;
+    }
+    await syncNow();
+  }
+
+  /// Runs a non-blocking automatic backfill pass once per signed-in session
+  /// under `_syncing`, so upgraded libraries verify existing cloud URLs and
+  /// unreadable `cloudUrl == null` files heal or transition to `unrecoverable`.
+  Future<void> runAutoBackfillIfNeeded() async {
+    if (_wiping || _syncing) return;
+    final auth = _ref.read(authProvider);
+    if (!auth.isSignedIn || auth.uid == null) return;
+    final _Session session = (uid: auth.uid!, generation: _generation);
+    if (_autoBackfilledGeneration == session.generation) return;
+    _autoBackfilledGeneration = session.generation;
+
+    _syncing = true;
+    try {
+      if (await _claimOrBlock(session)) return;
+      final result = await _syncService.runPhotoBackupBackfill(
+        session.uid,
+        forceRetry: false,
+        now: _clock.now(),
+        canContinue: () => _canContinue(session),
+      );
+      if (_canContinue(session)) {
+        await _refreshPendingCount(session: session);
+        if (result.failed > 0) {
+          unawaited(_schedulePhotoRetry(session));
+        } else {
+          unawaited(_cancelPhotoRetryIfNoneFailed(session));
+        }
+      }
+    } catch (e, st) {
+      if (_canContinue(session)) {
+        unawaited(
+          _telemetry.recordNonFatal(e, st, context: 'sync.auto_backfill'),
+        );
+      }
+    } finally {
+      _releaseSyncing();
+    }
+    await _payOwedSync();
+  }
+
+  /// Pulls remote state first via `syncNow(forceFullSync: true)`, then runs an
+  /// isolate-offloaded backup verification and backfill pass under `_syncing`
+  /// (bypassing retry backoff) so wipes, deletes, and concurrent syncs can
+  /// never race with backfill.
+  Future<void> verifyAndBackUpAll() async {
+    final auth = _ref.read(authProvider);
+    if (!auth.isSignedIn || auth.uid == null) {
+      state = const SyncState(status: SyncStatus.disabled);
+      return;
+    }
+    if (_wiping || _syncing) return;
+    _photoRetryTimer?.cancel();
+    _photoRetryTimer = null;
+    final _Session session = (uid: auth.uid!, generation: _generation);
+
+    // Pull first so newer remote edits land before backfill inspects or
+    // uploads any local photos.
+    await syncNow(forceFullSync: true);
+    if (!_canContinue(session) || _syncing || _wiping) return;
+
+    _syncing = true;
+    try {
+      if (await _claimOrBlock(session)) return;
+      await _syncService.checkServerReachability(session.uid);
+      if (!_canContinue(session)) return;
+      state = state.copyWith(status: SyncStatus.syncing);
+      final result = await _syncService.runPhotoBackupBackfill(
+        session.uid,
+        forceRetry: true,
+        now: _clock.now(),
+        canContinue: () => _canContinue(session),
+      );
+      if (!_canContinue(session)) return;
+      final pendingCount = await _pendingCount();
+      if (!_canContinue(session)) return;
+      state = state.copyWith(
+        status: SyncStatus.idle,
+        pendingCount: pendingCount,
+      );
+      if (result.failed > 0) {
+        unawaited(_schedulePhotoRetry(session));
+      } else {
+        unawaited(_cancelPhotoRetryIfNoneFailed(session));
+      }
+    } catch (e, st) {
+      await _publishFailure(
+        e,
+        st,
+        session: session,
+        context: 'sync.verify_and_backup_all',
+      );
+    } finally {
+      _releaseSyncing();
+    }
+    await _payOwedSync();
   }
 
   /// Runs a sync that stood down earlier, in the mode it asked for.
@@ -945,7 +1129,9 @@ class SyncNotifier extends StateNotifier<SyncState> {
         await flight.acknowledgement;
       } catch (e, st) {
         if (!_canContinue(session)) return skipped;
-        debugPrint('SyncNotifier: photo file upload failed (best-effort): $e');
+        debugPrint(
+          'SyncNotifier: photo file upload failed (will retry with backoff): $e',
+        );
         unawaited(
           _telemetry.recordNonFatal(
             e,
@@ -954,12 +1140,14 @@ class SyncNotifier extends StateNotifier<SyncState> {
             attributes: {'operation': entry.operation.name},
           ),
         );
+        unawaited(_schedulePhotoRetry(session));
         return _PushOutcome(
           entry: entry,
           revision: revision,
           acknowledgeQueueEntry: true,
         );
       }
+      unawaited(_cancelPhotoRetryIfNoneFailed(session));
       return _PushOutcome(
         entry: entry,
         revision: revision,
@@ -1836,6 +2024,13 @@ List<Override> deviceStateOverrides(SharedPreferences prefs) {
     accountDeletionOwedProvider.overrideWith(
       (ref) => prefs.getString(SyncService.accountDeletionOwedKey),
     ),
+    zeroPhotoPullWarningProvider.overrideWith(
+      (ref) => prefs.getBool(SyncService.zeroPhotoPullWarningKey) ?? false,
+    ),
+    localBackupBannerDismissedProvider.overrideWith(
+      (ref) =>
+          prefs.getBool(SyncService.localBackupBannerDismissedKey) ?? false,
+    ),
   ];
 }
 
@@ -2037,18 +2232,166 @@ final materialWriterProvider = Provider<MaterialWriter>((ref) {
   );
 });
 
-final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
+/// Persisted flag set when a signed-in pull after `redownloadFromCloud()`
+/// returned zero remote photos while local photo files still exist on disk, so
+/// orphan sweep stays deferred rather than silently deleting local files.
+final zeroPhotoPullWarningProvider = StateProvider<bool>((ref) => false);
+
+/// Persisted flag recording that the user dismissed the local-only backup
+/// setup banner on `AlbumScreen`.
+final localBackupBannerDismissedProvider = StateProvider<bool>((ref) => false);
+
+/// Aggregate live backup status across active (non-trashed) photos.
+class PhotoBackupSummary {
+  const PhotoBackupSummary({
+    this.totalPhotos = 0,
+    this.backedUpCount = 0,
+    this.pendingCount = 0,
+    this.uploadingCount = 0,
+    this.failedCount = 0,
+    this.unrecoverableCount = 0,
+    this.lastVerifiedAt,
+    this.latestErrorCode,
+  });
+
+  final int totalPhotos;
+  final int backedUpCount;
+  final int pendingCount;
+  final int uploadingCount;
+  final int failedCount;
+  final int unrecoverableCount;
+  final DateTime? lastVerifiedAt;
+  final String? latestErrorCode;
+
+  int get unbackedUpCount => totalPhotos - backedUpCount;
+
+  bool get hasFailures => failedCount > 0 || unrecoverableCount > 0;
+
+  bool get allBackedUp =>
+      totalPhotos == 0 ||
+      (backedUpCount == totalPhotos &&
+          pendingCount == 0 &&
+          uploadingCount == 0 &&
+          failedCount == 0 &&
+          unrecoverableCount == 0);
+}
+
+/// Live map of `photoId -> PhotoBackupState` for per-photo status indicators.
+final photoBackupStatesMapProvider =
+    StreamProvider<Map<String, PhotoBackupState>>((ref) {
+      AppDatabase db;
+      try {
+        db = ref.watch(databaseProvider);
+      } catch (_) {
+        return Stream.value(const <String, PhotoBackupState>{});
+      }
+      return db.photoBackupDao.watchAllStates().map(
+        (rows) => {for (final row in rows) row.photoId: row},
+      );
+    });
+
+/// Live aggregate backup counts across active (non-trashed) photos.
+final photoBackupSummaryProvider = StreamProvider<PhotoBackupSummary>((ref) {
+  AppDatabase db;
+  try {
+    db = ref.watch(databaseProvider);
+  } catch (_) {
+    return Stream.value(const PhotoBackupSummary());
+  }
+  final statesAsync = ref.watch(photoBackupStatesMapProvider);
+  final states = statesAsync.valueOrNull ?? const <String, PhotoBackupState>{};
+  final trashIdsAsync = ref.watch(trashedPhotoIdsProvider);
+  final trashedIds = trashIdsAsync.valueOrNull ?? const <String>{};
+
+  return db.select(db.photos).watch().map((allPhotos) {
+    final activePhotos = [
+      for (final p in allPhotos)
+        if (!trashedIds.contains(p.id)) p,
+    ];
+    var backedUp = 0;
+    var pending = 0;
+    var uploading = 0;
+    var failed = 0;
+    var unrecoverable = 0;
+    DateTime? lastVerified;
+    String? latestError;
+
+    for (final photo in activePhotos) {
+      final s = states[photo.id];
+      final st = s?.state;
+      if (st == PhotoBackupStatus.unrecoverable) {
+        unrecoverable++;
+        latestError ??= s?.lastErrorCode;
+      } else if (st == PhotoBackupStatus.failed) {
+        failed++;
+        latestError ??= s?.lastErrorCode;
+      } else if (st == PhotoBackupStatus.uploading) {
+        uploading++;
+      } else if (st == PhotoBackupStatus.backedUp &&
+          (photo.cloudUrl?.isNotEmpty ?? false)) {
+        backedUp++;
+        final v = s?.lastVerifiedAt;
+        if (v != null && (lastVerified == null || v.isAfter(lastVerified))) {
+          lastVerified = v;
+        }
+      } else {
+        pending++;
+      }
+    }
+
+    return PhotoBackupSummary(
+      totalPhotos: activePhotos.length,
+      backedUpCount: backedUp,
+      pendingCount: pending,
+      uploadingCount: uploading,
+      failedCount: failed,
+      unrecoverableCount: unrecoverable,
+      lastVerifiedAt: lastVerified,
+      latestErrorCode: latestError,
+    );
+  });
+});
+
+/// Set of currently trashed photo IDs.
+final trashedPhotoIdsProvider = StreamProvider<Set<String>>((ref) {
+  AppDatabase db;
+  try {
+    db = ref.watch(databaseProvider);
+  } catch (_) {
+    return Stream.value(const <String>{});
+  }
+  return db
+      .select(db.photoTrash)
+      .watch()
+      .map((rows) => {for (final r in rows) r.photoId});
+});
+
+/// Total count of items (trashed pieces + standalone trashed photos) in
+/// Recently Deleted.
+final trashedItemCountProvider = StreamProvider<int>((ref) {
+  AppDatabase db;
+  try {
+    db = ref.watch(databaseProvider);
+  } catch (_) {
+    return Stream.value(0);
+  }
+  return db.trashDao.watchTrashedItemCount();
+});
+
+final StateNotifierProvider<SyncNotifier, SyncState>
+syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
   final photoPaths = ref.watch(photoPathsProvider);
   final photoEncryption = ref.watch(photoEncryptionProvider);
   final photoHealth = ref.watch(photoHealthServiceProvider);
   final orphanSweeper = ref.watch(orphanPhotoSweeperProvider);
+  final syncService = ref.watch(syncServiceProvider);
   var disposed = false;
   ref.onDispose(() => disposed = true);
 
   return SyncNotifier(
     ref,
     ref.watch(syncQueueProvider),
-    ref.watch(syncServiceProvider),
+    syncService,
     telemetry: ref.watch(telemetryServiceProvider),
     orphanSweeper: orphanSweeper,
     onSyncCompleted: (uid, canContinue) async {
@@ -2067,12 +2410,33 @@ final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
         trigger: PhotoHealthTrigger.postSync,
         photoEncryption: photoEncryption,
         uid: uid,
+        backupMode: 'cloud',
       );
       if (shouldStop()) return;
       final prefs = await SharedPreferences.getInstance();
       if (shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
         return;
       }
+
+      // Guard POT-25 Scenario 5: if a cloud re-download deferred the orphan
+      // sweep and Firestore returned zero photos while local photo files still
+      // exist on disk, keep the deferral and persist a warning rather than
+      // silently sweeping local photos.
+      if (prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true) {
+        final dbPhotos = await db.photosDao.getAllPhotos(includeTrashed: true);
+        if (dbPhotos.isEmpty && await syncService.hasLocalPhotoFiles()) {
+          await prefs.setBool(SyncService.zeroPhotoPullWarningKey, true);
+          if (!disposed) {
+            ref.read(zeroPhotoPullWarningProvider.notifier).state = true;
+          }
+          return;
+        }
+      }
+      await prefs.remove(SyncService.zeroPhotoPullWarningKey);
+      if (!disposed) {
+        ref.read(zeroPhotoPullWarningProvider.notifier).state = false;
+      }
+
       await prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
       if (shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
         return;
@@ -2083,6 +2447,19 @@ final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
         shouldAbort: () =>
             shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true,
       );
+      if (shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+        return;
+      }
+      // Purge expired Recently Deleted items (> 30 days; active items never
+      // expire) and run automatic upgrade/sign-in backfill once per session.
+      try {
+        await ref.read(pieceWriterProvider).purgeExpiredTrash();
+      } catch (_) {}
+      if (!shouldStop()) {
+        unawaited(
+          ref.read(syncStateProvider.notifier).runAutoBackfillIfNeeded(),
+        );
+      }
     },
   );
 });

@@ -14,6 +14,8 @@ final pieceWriterProvider = Provider<PieceWriter>((ref) {
     photosDao: ref.watch(photosDaoProvider),
     imageService: ref.watch(imageServiceProvider),
     syncTrigger: ref.watch(syncTriggerProvider),
+    trashDao: ref.watch(trashDaoProvider),
+    photoBackupDao: ref.watch(photoBackupDaoProvider),
     inFlightTracker: sweeper.inFlightTracker,
     onCleanupFailed: sweeper.markPendingCleanup,
     telemetry: ref.watch(telemetryServiceProvider),

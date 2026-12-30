@@ -3,12 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../database/daos/photo_backup_dao.dart';
 import '../../../database/database.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../providers/analytics_provider.dart';
+import '../../../providers/auth_provider.dart';
 import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
+import '../../../providers/sync_provider.dart';
+import '../../../widgets/app_snackbar.dart';
 import '../../../widgets/encrypted_file_image.dart';
 import 'photo_fullscreen.dart';
 
@@ -33,6 +37,11 @@ class PhotoGallery extends ConsumerWidget {
     final galleryContext = context;
     final photoPaths = ref.watch(photoPathsProvider);
     final photoEncryption = ref.watch(photoEncryptionProvider);
+    final isSignedIn = ref.watch(authProvider.select((a) => a.isSignedIn));
+    final backupStates =
+        ref.watch(photoBackupStatesMapProvider).valueOrNull ??
+        const <String, PhotoBackupState>{};
+    final l10n = AppLocalizations.of(context);
     return Padding(
       padding: padding,
       child: GridView.builder(
@@ -97,6 +106,12 @@ class PhotoGallery extends ConsumerWidget {
                     fallbackBuilder: () =>
                         const Center(child: Icon(Icons.broken_image, size: 32)),
                   ),
+                  if (isSignedIn && l10n != null)
+                    _PhotoBackupBadge(
+                      photo: photo,
+                      backupState: backupStates[photo.id],
+                      l10n: l10n,
+                    ),
                   Positioned(
                     left: 0,
                     right: 0,
@@ -188,7 +203,12 @@ class PhotoGallery extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed == true) onDelete?.call(photo);
+    if (confirmed == true) {
+      onDelete?.call(photo);
+      if (context.mounted) {
+        AppSnackbar.show(context, message: l10n.itemMovedToTrash);
+      }
+    }
   }
 }
 
@@ -228,4 +248,58 @@ class _DashedBorderPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DashedBorderPainter oldDelegate) =>
       color != oldDelegate.color || borderRadius != oldDelegate.borderRadius;
+}
+
+class _PhotoBackupBadge extends StatelessWidget {
+  const _PhotoBackupBadge({
+    required this.photo,
+    required this.backupState,
+    required this.l10n,
+  });
+
+  final Photo photo;
+  final PhotoBackupState? backupState;
+  final AppLocalizations l10n;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = backupState?.state;
+    if (state == PhotoBackupStatus.backedUp &&
+        (photo.cloudUrl?.isNotEmpty ?? false)) {
+      return const SizedBox.shrink();
+    }
+    if (state == null && (photo.cloudUrl?.isNotEmpty ?? false)) {
+      return const SizedBox.shrink();
+    }
+
+    final IconData icon;
+    final Color bg;
+    final String label;
+    if (state == PhotoBackupStatus.unrecoverable) {
+      icon = Icons.warning_amber_rounded;
+      bg = const Color(0xFFC62828);
+      label = l10n.photoStatusUnrecoverable;
+    } else if (state == PhotoBackupStatus.failed) {
+      icon = Icons.error_outline;
+      bg = const Color(0xFFD84315);
+      label = l10n.photoStatusFailed;
+    } else {
+      icon = Icons.cloud_upload_outlined;
+      bg = const Color(0xB3000000);
+      label = l10n.photoStatusPending;
+    }
+
+    return Positioned(
+      top: 4,
+      right: 4,
+      child: Semantics(
+        label: label,
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+          child: Icon(icon, size: 14, color: Colors.white),
+        ),
+      ),
+    );
+  }
 }

@@ -1,12 +1,13 @@
 import 'package:drift/drift.dart';
 import '../../models/untitled_title.dart';
 import '../database.dart';
+import '../tables/piece_trash_table.dart';
 import '../tables/pieces_table.dart';
 import '../tables/photos_table.dart';
 
 part 'pieces_dao.g.dart';
 
-@DriftAccessor(tables: [Pieces, Photos])
+@DriftAccessor(tables: [Pieces, Photos, PieceTrash])
 class PiecesDao extends DatabaseAccessor<AppDatabase> with _$PiecesDaoMixin {
   PiecesDao(super.db);
 
@@ -19,28 +20,39 @@ class PiecesDao extends DatabaseAccessor<AppDatabase> with _$PiecesDaoMixin {
       (delete(pieces)..where((p) => p.id.equals(id))).go();
 
   Future<List<String>> getUntitledPieceTitles() async {
-    final query = select(pieces)
-      ..where((p) => p.title.like('$untitledTitlePrefix %'));
+    final query =
+        select(pieces).join([
+          leftOuterJoin(pieceTrash, pieceTrash.pieceId.equalsExp(pieces.id)),
+        ])..where(
+          pieces.title.like('$untitledTitlePrefix %') &
+              pieceTrash.pieceId.isNull(),
+        );
     final rows = await query.get();
-    return rows.map((r) => r.title).whereType<String>().toList();
+    return rows
+        .map((r) => r.readTable(pieces).title)
+        .whereType<String>()
+        .toList();
   }
 
   Future<Piece?> getPieceById(String id) =>
       (select(pieces)..where((p) => p.id.equals(id))).getSingleOrNull();
 
   Future<int> countPieces() async {
-    final count = countAll();
-    final row = await (selectOnly(pieces)..addColumns([count])).getSingle();
-    return row.read(count) ?? 0;
+    final query = select(pieces).join([
+      leftOuterJoin(pieceTrash, pieceTrash.pieceId.equalsExp(pieces.id)),
+    ])..where(pieceTrash.pieceId.isNull());
+    final rows = await query.get();
+    return rows.length;
   }
 
   Stream<List<PieceWithCover>> watchAllPieces({
     String? searchQuery,
     bool archivedOnly = false,
   }) {
-    final pieceQuery = select(
-      pieces,
-    ).join([leftOuterJoin(photos, photos.id.equalsExp(pieces.coverPhotoId))]);
+    final pieceQuery = select(pieces).join([
+      leftOuterJoin(photos, photos.id.equalsExp(pieces.coverPhotoId)),
+      leftOuterJoin(pieceTrash, pieceTrash.pieceId.equalsExp(pieces.id)),
+    ])..where(pieceTrash.pieceId.isNull());
 
     if (searchQuery != null && searchQuery.isNotEmpty) {
       final q = '%$searchQuery%';

@@ -5,14 +5,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pottery_tracker/database/daos/pieces_dao.dart';
 import 'package:pottery_tracker/features/album/screens/album_screen.dart';
 import 'package:pottery_tracker/l10n/app_localizations.dart';
+import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/pieces_provider.dart';
+import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/materials_provider.dart';
 import 'package:pottery_tracker/providers/photos_provider.dart';
 
+import 'package:pottery_tracker/services/sync_queue.dart';
+import 'package:pottery_tracker/services/sync_service.dart';
+
 import '../../helpers/fixtures.dart';
 import '../../helpers/mock_providers.dart';
 import '../../helpers/test_helpers.dart';
+
+class _IdleSyncNotifier extends SyncNotifier {
+  _IdleSyncNotifier(Ref ref) : super(ref, SyncQueue(), _NoOpSyncService());
+}
+
+class _NoOpSyncService implements SyncService {
+  @override
+  Future<String?> getLocalDataOwner() async => null;
+
+  @override
+  Future<bool> getDeviceContested() async => false;
+
+  @override
+  Future<Set<String>> pendingPhotoUploadIds() async => const <String>{};
+
+  @override
+  Future<DateTime?> getLastPulledAt(String uid) async => null;
+
+  @override
+  Future<void> checkServerReachability(String uid) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
 
 void main() {
   group('AlbumScreen', () {
@@ -94,6 +123,93 @@ void main() {
       );
 
       expect(find.textContaining('Error'), findsOneWidget);
+    });
+
+    testWidgets('shows silent sign-out banner when localDataOwnerUid is set', (
+      tester,
+    ) async {
+      await pumpApp(
+        tester,
+        const AlbumScreen(),
+        overrides: [
+          filteredPiecesProvider.overrideWith(
+            (ref) => Stream.value(<PieceWithCover>[]),
+          ),
+          authProvider.overrideWith(
+            (_) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.authenticated, uid: null),
+            ),
+          ),
+          localDataOwnerProvider.overrideWith((ref) => 'owner-uid'),
+        ],
+      );
+
+      expect(find.textContaining('Cloud backup paused'), findsOneWidget);
+      expect(find.text('Sign In'), findsOneWidget);
+    });
+
+    testWidgets('shows failed uploads banner with Retry when signed in', (
+      tester,
+    ) async {
+      await pumpApp(
+        tester,
+        const AlbumScreen(),
+        overrides: [
+          filteredPiecesProvider.overrideWith(
+            (ref) => Stream.value(<PieceWithCover>[]),
+          ),
+          authProvider.overrideWith(
+            (_) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.authenticated, uid: 'u1'),
+            ),
+          ),
+          photoBackupSummaryProvider.overrideWith(
+            (ref) => Stream.value(
+              const PhotoBackupSummary(
+                totalPhotos: 3,
+                backedUpCount: 1,
+                failedCount: 2,
+              ),
+            ),
+          ),
+          syncStateProvider.overrideWith((ref) => _IdleSyncNotifier(ref)),
+        ],
+      );
+
+      expect(find.text("2 photos couldn't back up"), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+    });
+
+    testWidgets('shows dismissible local-only backup banner', (tester) async {
+      await pumpApp(
+        tester,
+        const AlbumScreen(),
+        overrides: [
+          filteredPiecesProvider.overrideWith(
+            (ref) => Stream.value(<PieceWithCover>[]),
+          ),
+          authProvider.overrideWith(
+            (_) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.authenticated, uid: null),
+            ),
+          ),
+          localDataOwnerProvider.overrideWith((ref) => null),
+          photoBackupSummaryProvider.overrideWith(
+            (ref) => Stream.value(const PhotoBackupSummary(totalPhotos: 4)),
+          ),
+        ],
+      );
+
+      expect(
+        find.textContaining('Photos are stored on this phone only'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Photos are stored on this phone only'),
+        findsNothing,
+      );
     });
   });
 }

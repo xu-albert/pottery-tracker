@@ -156,9 +156,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             final pending = ref.watch(
               syncStateProvider.select((s) => s.pendingCount),
             );
+            final unbackedUpPhotos = ref
+                .watch(photoBackupSummaryProvider)
+                .maybeWhen(data: (s) => s.unbackedUpCount, orElse: () => 0);
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (unbackedUpPhotos > 0) ...[
+                  Text(
+                    l10n.signOutUnbackedUpPhotos(unbackedUpPhotos),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: AppSizes.xs),
+                ],
                 if (pending > 0) ...[
                   Text(
                     l10n.signOutPendingChanges(pending),
@@ -297,6 +307,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  /// Maps sanitized internal backup error codes to plain-English localized
+  /// messages (Clean UI Practice 3: the person's words, never raw codes).
+  static String _localizedBackupError(AppLocalizations l10n, String code) {
+    switch (code) {
+      case 'unavailable':
+      case 'network_error':
+      case 'network-request-failed':
+        return l10n.backupErrorOffline;
+      case 'timeout':
+      case 'retry-limit-exceeded':
+        return l10n.backupErrorTimeout;
+      case 'unreadable_no_cloud_copy':
+      case 'decryption_failed':
+        return l10n.backupErrorUnreadable;
+      case 'unauthorized':
+      case 'unauthenticated':
+      case 'permission-denied':
+        return l10n.backupErrorPermission;
+      case 'quota-exceeded':
+        return l10n.backupErrorQuota;
+      default:
+        return l10n.backupErrorGeneric;
+    }
+  }
+
   Widget _buildSyncTile(
     BuildContext context,
     WidgetRef ref,
@@ -311,6 +346,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
 
     final syncState = ref.watch(syncStateProvider);
+    final summaryAsync = ref.watch(photoBackupSummaryProvider);
+    final summaryLoading = summaryAsync.isLoading && !summaryAsync.hasValue;
+    final summary = summaryAsync.valueOrNull ?? const PhotoBackupSummary();
+    final hasUnverifiedPhotos = summary.totalPhotos > 0 && !summary.allBackedUp;
 
     final pendingLabel = syncState.pendingCount > 0
         ? l10n.syncPending(syncState.pendingCount)
@@ -318,14 +357,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final IconData icon;
     final String title;
-    String? subtitle;
+    final subtitleLines = <String>[];
     Widget? trailing;
 
     switch (syncState.status) {
       case SyncStatus.syncing:
         icon = Icons.cloud_sync;
         title = l10n.syncSyncing;
-        subtitle = pendingLabel;
+        if (pendingLabel != null) subtitleLines.add(pendingLabel);
+        if (summary.totalPhotos > 0) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        }
         trailing = const SizedBox(
           width: 20,
           height: 20,
@@ -335,13 +382,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (pendingLabel != null) {
           icon = Icons.cloud_upload;
           title = pendingLabel;
+        } else if (summaryLoading) {
+          icon = Icons.cloud_sync;
+          title = l10n.backupCheckingStatus;
+        } else if (hasUnverifiedPhotos) {
+          icon = summary.hasFailures ? Icons.cloud_off : Icons.cloud_upload;
+          title = l10n.photosBackedUpCount(
+            summary.backedUpCount,
+            summary.totalPhotos,
+          );
         } else {
           icon = Icons.cloud_done;
           title = l10n.syncBackedUp;
         }
-        if (syncState.lastSyncedAt != null) {
-          subtitle = l10n.syncLastSynced(
-            DateFormat.yMMMd().add_jm().format(syncState.lastSyncedAt!),
+        if (summary.totalPhotos > 0 &&
+            (!hasUnverifiedPhotos || pendingLabel != null)) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        }
+        if (summary.failedCount > 0) {
+          subtitleLines.add(l10n.backupFailedCount(summary.failedCount));
+        }
+        if (summary.unrecoverableCount > 0) {
+          subtitleLines.add(
+            l10n.backupUnrecoverableCount(summary.unrecoverableCount),
+          );
+        }
+        if (summary.latestErrorCode != null && summary.hasFailures) {
+          subtitleLines.add(
+            _localizedBackupError(l10n, summary.latestErrorCode!),
+          );
+        }
+        if (summary.lastVerifiedAt != null) {
+          subtitleLines.add(
+            l10n.backupLastVerified(
+              DateFormat.yMMMd().add_jm().format(summary.lastVerifiedAt!),
+            ),
+          );
+        } else if (syncState.lastSyncedAt != null) {
+          subtitleLines.add(
+            l10n.syncLastSynced(
+              DateFormat.yMMMd().add_jm().format(syncState.lastSyncedAt!),
+            ),
           );
         }
         trailing = GestureDetector(
@@ -358,7 +444,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         final reason = syncState.errorMessage == SyncState.unavailableErrorCode
             ? l10n.syncOffline
             : syncState.errorMessage;
-        subtitle = reason;
+        if (reason != null && reason.isNotEmpty) subtitleLines.add(reason);
+        if (summary.totalPhotos > 0) {
+          subtitleLines.add(
+            l10n.photosBackedUpCount(
+              summary.backedUpCount,
+              summary.totalPhotos,
+            ),
+          );
+        }
+        if (summary.failedCount > 0) {
+          subtitleLines.add(l10n.backupFailedCount(summary.failedCount));
+        }
+        if (summary.unrecoverableCount > 0) {
+          subtitleLines.add(
+            l10n.backupUnrecoverableCount(summary.unrecoverableCount),
+          );
+        }
+        if (summary.latestErrorCode != null && summary.hasFailures) {
+          subtitleLines.add(
+            _localizedBackupError(l10n, summary.latestErrorCode!),
+          );
+        }
         trailing = GestureDetector(
           onLongPress: () =>
               ref.read(syncStateProvider.notifier).syncNow(forceFullSync: true),
@@ -378,13 +485,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title = l10n.syncDisabled;
     }
 
-    return ListTile(
-      leading: Icon(icon),
-      title: Text(title),
-      subtitle: subtitle == null || subtitle.isEmpty
-          ? null
-          : Text(subtitle, maxLines: 3, overflow: TextOverflow.ellipsis),
-      trailing: trailing,
+    final subtitle = subtitleLines.join('\n');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: subtitle.isEmpty ? null : Text(subtitle),
+          trailing: trailing,
+        ),
+        if (syncState.status != SyncStatus.blocked &&
+            syncState.status != SyncStatus.disabled)
+          ListTile(
+            enabled: syncState.status != SyncStatus.syncing,
+            leading: const Icon(Icons.verified_user_outlined),
+            title: Text(l10n.verifyAndBackUpAll),
+            onTap: syncState.status == SyncStatus.syncing
+                ? null
+                : () =>
+                      ref.read(syncStateProvider.notifier).verifyAndBackUpAll(),
+          ),
+      ],
     );
   }
 
@@ -487,9 +609,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           const Divider(),
 
-          // Cloud Backup section
-          _SectionHeader(title: l10n.syncStatus),
+          // Backup & Recovery section
+          _SectionHeader(title: l10n.backupAndRecovery),
           _buildSyncTile(context, ref, l10n, auth),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: Text(l10n.recentlyDeleted),
+            subtitle: Text(
+              l10n.recentlyDeletedCount(
+                ref.watch(trashedItemCountProvider).valueOrNull ?? 0,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/recently-deleted'),
+          ),
           const Divider(),
 
           // Device transfer section. The key that encrypts the local database

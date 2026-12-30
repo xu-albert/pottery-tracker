@@ -398,6 +398,11 @@ void main() {
           'missing_with_cloud': 1,
           'missing_unrecoverable': 1,
           'all_visible': 0,
+          'backed_up_count': 0,
+          'pending_backup_count': 3,
+          'failed_backup_count': 0,
+          'unrecoverable_count': 0,
+          'backup_mode': 'cloud',
         });
 
         // 2. Firestore users/{uid}/diagnostics/photo_health doc.
@@ -421,6 +426,11 @@ void main() {
           'missingWithCloud',
           'missingUnrecoverable',
           'allVisible',
+          'backedUpCount',
+          'pendingBackupCount',
+          'failedBackupCount',
+          'unrecoverableCount',
+          'backupMode',
         });
         expect(data['appVersion'], '1.2.4+29');
         expect(data['platform'], 'ios');

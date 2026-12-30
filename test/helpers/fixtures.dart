@@ -1,5 +1,23 @@
+import 'dart:typed_data';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/database/daos/pieces_dao.dart';
+
+/// Builds a synthetic valid JPEG payload (> 100 bytes, starting with SOI
+/// `0xFF 0xD8` and ending with EOI `0xFF 0xD9`) for upload and migration tests.
+Uint8List makeValidJpegBytes({int length = 160, int seed = 0}) {
+  assert(length > 100);
+  final bytes = Uint8List(length);
+  bytes[0] = 0xFF;
+  bytes[1] = 0xD8;
+  bytes[2] = 0xFF;
+  bytes[3] = 0xE0;
+  for (var i = 4; i < length - 2; i++) {
+    bytes[i] = (i + seed) & 0xFF;
+  }
+  bytes[length - 2] = 0xFF;
+  bytes[length - 1] = 0xD9;
+  return bytes;
+}
 
 Piece makePiece({
   String id = 'piece-1',

@@ -407,10 +407,11 @@ class OrphanPhotoSweeper {
       return const OrphanSweepResult(skipped: true);
     }
 
-    // Phase 3: Query active photo rows from SQLite.
+    // Phase 3: Query all photo rows (including Recently Deleted) from SQLite so
+    // trashed photos stay intact on disk during their 30-day recovery window.
     final List<Photo> activePhotos;
     try {
-      activePhotos = await db.photosDao.getAllPhotos();
+      activePhotos = await db.photosDao.getAllPhotos(includeTrashed: true);
     } catch (e) {
       debugPrint('OrphanPhotoSweeper: could not read active photos: $e');
       _hasPendingCleanup = true;

@@ -21,6 +21,7 @@ import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:pottery_tracker/services/sync_trigger.dart';
 import 'package:pottery_tracker/services/telemetry_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../helpers/fixtures.dart';
 
 class _Service extends SyncService {
   _Service(super.db, super.firestore, super.storage, {super.queue});
@@ -165,7 +166,8 @@ void main() {
       });
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final dir = Directory.systemTemp.createTempSync('photo_pending_');
-      final file = File('${dir.path}/photo.jpg')..writeAsBytesSync([1, 2, 3]);
+      final file = File('${dir.path}/photo.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes());
       final now = DateTime(2026);
       await db.piecesDao.insertPiece(
         PiecesCompanion.insert(id: 'piece', createdAt: now, updatedAt: now),
@@ -316,7 +318,8 @@ void main() {
       });
       db = AppDatabase.forTesting(NativeDatabase.memory());
       dir = Directory.systemTemp.createTempSync('photo_once_');
-      final file = File('${dir.path}/photo.jpg')..writeAsBytesSync([1, 2, 3]);
+      final file = File('${dir.path}/photo.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes());
       final now = DateTime(2026);
       await db.piecesDao.insertPiece(
         PiecesCompanion.insert(id: 'piece', createdAt: now, updatedAt: now),
@@ -473,7 +476,8 @@ void main() {
       });
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final dir = Directory.systemTemp.createTempSync('photo_report_');
-      final file = File('${dir.path}/photo.jpg')..writeAsBytesSync([1, 2, 3]);
+      final file = File('${dir.path}/photo.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes());
       final now = DateTime(2026);
       await db.piecesDao.insertPiece(
         PiecesCompanion.insert(id: 'piece', createdAt: now, updatedAt: now),
@@ -553,7 +557,8 @@ void main() {
     });
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final dir = Directory.systemTemp.createTempSync('photo_missing_doc_');
-    final file = File('${dir.path}/photo.jpg')..writeAsBytesSync([1, 2, 3]);
+    final file = File('${dir.path}/photo.jpg')
+      ..writeAsBytesSync(makeValidJpegBytes());
     final taken = DateTime(2026, 2, 14, 16, 45);
     final created = DateTime(2026, 2, 14, 17, 0);
     await db.piecesDao.insertPiece(
@@ -634,9 +639,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final dir = Directory.systemTemp.createTempSync('first_signin_once_');
-      final f1 = File('${dir.path}/ph1.jpg')..writeAsBytesSync([1, 2, 3]);
-      final f2 = File('${dir.path}/ph2.jpg')..writeAsBytesSync([4, 5, 6]);
-      final fGone = File('${dir.path}/phGone.jpg')..writeAsBytesSync([7, 8]);
+      final f1 = File('${dir.path}/ph1.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes());
+      final f2 = File('${dir.path}/ph2.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes(seed: 2));
+      final fGone = File('${dir.path}/phGone.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes(seed: 3));
       final firestore = FakeFirebaseFirestore();
       final storage = _CountingStorage();
       final queue = SyncQueue();
@@ -750,7 +758,8 @@ void main() {
     });
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final dir = Directory.systemTemp.createTempSync('retry_order_');
-    final file = File('${dir.path}/ph1.jpg')..writeAsBytesSync([1, 2, 3]);
+    final file = File('${dir.path}/ph1.jpg')
+      ..writeAsBytesSync(makeValidJpegBytes());
     final now = DateTime(2026);
     await db.piecesDao.insertPiece(
       PiecesCompanion.insert(id: 'p-broken', createdAt: now, updatedAt: now),

@@ -23,6 +23,7 @@ import 'package:pottery_tracker/services/telemetry_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/fake_secure_storage.dart';
+import '../helpers/fixtures.dart';
 
 const _uid = 'test-user';
 const _keyName = 'db_encryption_key';
@@ -291,7 +292,9 @@ void main() {
     test(
       'uploads at the photo path storage.rules admits, as image/jpeg',
       () async {
-        final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+        final jpegBytes = makeValidJpegBytes();
+        final file = File('${docsDir.path}/ph1.jpg')
+          ..writeAsBytesSync(jpegBytes);
         final now = DateTime(2025);
         await db.photosDao.insertPhoto(
           PhotosCompanion(
@@ -308,7 +311,7 @@ void main() {
 
         const path = 'users/$_uid/photos/p1/ph1.jpg';
         expect(storage.storedDataMap.keys, [path]);
-        expect(storage.storedDataMap[path], [1, 2]);
+        expect(storage.storedDataMap[path], jpegBytes);
         expect(SyncService.photoStoragePath(_uid, 'p1', 'ph1'), path);
         expect(
           storage.storedSettableMetadataMap[path]!['contentType'],
@@ -323,7 +326,8 @@ void main() {
       'converges when the Firestore photo doc does not exist yet, preserving '
       'all metadata fields and avoiding re-uploads',
       () async {
-        final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+        final file = File('${docsDir.path}/ph1.jpg')
+          ..writeAsBytesSync(makeValidJpegBytes());
         final taken = DateTime(2025, 3, 10, 14, 30);
         final created = DateTime(2025, 3, 11, 9, 0);
         await db.photosDao.insertPhoto(
@@ -360,7 +364,8 @@ void main() {
 
     test('preserves newer remote dateTaken and sortOrder when the photo doc '
         'already exists', () async {
-      final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+      final file = File('${docsDir.path}/ph1.jpg')
+        ..writeAsBytesSync(makeValidJpegBytes());
       final localTaken = DateTime(2025, 1, 1);
       final remoteTaken = DateTime(2025, 6, 15, 12, 0);
       await db.photosDao.insertPhoto(
@@ -426,7 +431,8 @@ void main() {
           FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
         );
         final service = SyncService(db, failingFirestore, storage);
-        final file = File('${docsDir.path}/ph1.jpg')..writeAsBytesSync([1, 2]);
+        final file = File('${docsDir.path}/ph1.jpg')
+          ..writeAsBytesSync(makeValidJpegBytes());
         final now = DateTime(2025);
         await db.photosDao.insertPhoto(
           PhotosCompanion(
@@ -1938,7 +1944,7 @@ void main() {
         final currentFile =
             File(p.join(docsDir.path, 'photos', 'p1', 'ph1.jpg'))
               ..createSync(recursive: true)
-              ..writeAsBytesSync([1, 2, 3, 4]);
+              ..writeAsBytesSync(makeValidJpegBytes());
         final now = DateTime(2026);
         await db.photosDao.insertPhoto(
           PhotosCompanion(
@@ -2038,7 +2044,7 @@ void main() {
       final queue = SyncQueue();
       final trigger = SyncTrigger(queue);
       final storageWithFile = _ScriptedStorage();
-      final bytes = Uint8List.fromList([11, 22, 33]);
+      final bytes = makeValidJpegBytes(seed: 11);
       await storageWithFile
           .ref(SyncService.photoStoragePath(_uid, 'p1', 'ph1'))
           .putData(bytes);
@@ -2089,7 +2095,7 @@ void main() {
       expect(mainFile.existsSync(), isTrue);
       expect(mainFile.readAsBytesSync(), bytes);
       expect(thumbFile.existsSync(), isTrue);
-      expect(thumbFile.readAsBytesSync(), [0xAA, 11, 22, 33]);
+      expect(thumbFile.readAsBytesSync(), [0xAA, ...bytes]);
 
       final updated = (await db.photosDao.getPhotoById('ph1'))!;
       expect(updated.localPath, 'photos/p1/ph1.jpg');
@@ -2220,7 +2226,7 @@ void main() {
       () async {
         final scripted = _ScriptedStorage();
         final path = SyncService.photoStoragePath(_uid, 'p1', 'ph1');
-        final bytes = Uint8List.fromList([5, 6, 7]);
+        final bytes = makeValidJpegBytes(seed: 5);
         await scripted.ref(path).putData(bytes);
         final url = await scripted.ref(path).getDownloadURL();
 
@@ -2352,7 +2358,7 @@ void main() {
       final trigger = SyncTrigger(queue);
       final scripted = _ScriptedStorage();
       final canonicalPath = SyncService.photoStoragePath(_uid, 'p1', 'ph1');
-      final bytes = Uint8List.fromList([42, 43, 44]);
+      final bytes = makeValidJpegBytes(seed: 42);
       await scripted.ref(canonicalPath).putData(bytes);
       final liveUrl = await scripted.ref(canonicalPath).getDownloadURL();
 
@@ -2414,7 +2420,7 @@ void main() {
       final trigger = SyncTrigger(queue);
       final scripted = _ScriptedStorage();
       final canonicalPath = SyncService.photoStoragePath(_uid, 'p1', 'ph1');
-      final bytes = Uint8List.fromList([42, 43, 44]);
+      final bytes = makeValidJpegBytes(seed: 42);
       await scripted.ref(canonicalPath).putData(bytes);
       final liveUrl = await scripted.ref(canonicalPath).getDownloadURL();
 
@@ -2467,7 +2473,7 @@ void main() {
       () async {
         final scripted = _ScriptedStorage();
         final path = SyncService.photoStoragePath(_uid, 'p1', 'ph1');
-        final bytes = Uint8List.fromList([7, 8, 9]);
+        final bytes = makeValidJpegBytes(seed: 7);
         await scripted.ref(path).putData(bytes);
         final url = await scripted.ref(path).getDownloadURL();
 

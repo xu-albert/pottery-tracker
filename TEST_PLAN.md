@@ -80,6 +80,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | File | Subject | Approx. cases |
 |---|---|---|
 | `test/android/data_extraction_rules_test.dart` | Android backup configuration as the backup agent parses it: `allowBackup` off, every domain excluded from both cloud backup and Android 12+ device transfer, nothing included | 2 |
+| `test/backup/fresh_device_restore_test.dart` | Synthetic fresh-device photo backup & restore suite: full-size JPEG SHA-256 restore (not thumbnail) with regenerated encrypted thumbnails and identical Piece/Photo/Glaze/Tag/cover/sortOrder/dateTaken links; interrupted upload crash recovery (`uploading` -> `pending`), exponential backoff (`nextRetryAt`), and resume backfill; create-only `storage.rules` (`size > 100`), JPEG SOI/EOI validation rejecting corrupt non-JPEG bytes, `getMetadata()` adoption without overwrite, healing, `unrecoverable` state without wedging `lastSyncedAt`, and zero-photo pull orphan sweep guard; 30-day Recently Deleted Trash restore, permanent purge, 30-day expiry (active items never expire), and `deleteLocalData` cleanup | 4 |
 | `test/database/materials_dao_junction_test.dart` | Clay/Glaze/Tag junction-table DAOs | 15 |
 | `test/database/photos_dao_test.dart` | `PhotosDao` sort ordering, `getNextSortOrder`, batch reorder, per-piece delete scoping | 8 |
 | `test/database/pieces_dao_test.dart` | `PiecesDao` archived filter, search matching, stream re-emission, CRUD, `getUntitledPieceTitles` | 12 |
@@ -124,7 +125,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | File | Subject |
 |---|---|
 | `test/app_orphan_sweep_test.dart` | `PotteryTrackerApp` app-resume retry of pending orphan photo cleanup after a failed `PieceWriter.deletePhoto` (preserving active photos) and skip guards while locked, wiping, paused, or deferred for cloud re-pull |
-| `test/features/album/album_screen_test.dart` | Loading/empty/error/data states |
+| `test/features/album/album_screen_test.dart` | Loading/empty/error/data states plus compact backup status banners (silent sign-out, failed uploads Retry, dismissible persisted local-only setup) |
 | `test/features/album/widgets/album_grid_test.dart` | Active list + swipe-archive + undo; archive grid |
 | `test/features/album/widgets/archive_thumbnail_test.dart` | Title overlay rendering |
 | `test/features/album/widgets/empty_state_test.dart` | Illustration + message |
@@ -134,7 +135,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | `test/features/feedback/enjoyment_dialog_test.dart` | Soft-ask dialog paths |
 | `test/features/feedback/feedback_screen_test.dart` | Form validation, submit states, and sanitized submit telemetry |
 | `test/features/piece_detail/metadata_form_picker_order_test.dart` | Clay, glaze, and tag pickers list materials in stored `sortOrder` rather than recency-first |
-| `test/features/piece_detail/photo_gallery_test.dart` | Long-press photo delete opens confirmation dialog, cancelling keeps the photo, confirming deletes it |
+| `test/features/piece_detail/photo_gallery_test.dart` | Long-press photo delete opens 30-day Recently Deleted confirmation dialog, cancelling keeps the photo, confirming deletes it; per-photo pending/failed/unrecoverable backup badges when signed in (omitted when backed up) |
 | `test/features/piece_detail/piece_detail_telemetry_test.dart` | `PieceDetailScreen` `photo_added` counts (single-photo `count: 1`, full/partial batch counts, skipping `photo_added` and cover updates when all batch photos fail) and `MetadataForm` `material_created` firing once per newly created clay, glaze, or tag |
 | `test/features/piece_detail/widgets/photo_path_rendering_test.dart` | Container-relocated photo rendering and thumbnail fallback across `ArchiveThumbnail`, `PieceRow`, `PhotoGallery`, `PhotoReorderScreen`, and `PhotoFullscreen` |
 | `test/features/recovery/database_recovery_screen_test.dart` | Pre-app recovery screen: copy per cause, user class and platform (Android is never offered the iOS-only transfer passphrase), passphrase unlock (right/wrong/mismatched key), confirmed re-download and start-fresh, failure reported |
@@ -142,9 +143,10 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | `test/features/settings/manage_materials_screens_test.dart` | `ManageClaysScreen`, `ManageGlazesScreen`, and `ManageTagsScreen` create (`material_created` Analytics without duplicate firing), rename, tag color update, and delete flows enqueueing through `MaterialWriter` against in-memory Drift |
 | `test/features/settings/settings_account_test.dart` | Connected Accounts signed-in status (`Signed in as {name}`, `Signed in` when no display name is provided, and `Not signed in` for local-only users); sign-out/erase confirmation flow, including the words each partial outcome gets: a wipe that deleted nothing, one that left photo files, and one that erased everything but could not secure the device — each also when Firebase kept the session, in one message that carries both outcomes; the count of changes not backed up yet, shown beside the warning; and the final backup sign-out attempts before the session ends, which gives way at once offline |
 | `test/features/settings/settings_screen_test.dart` | Materials section, title |
-| `test/features/settings/settings_sync_tile_test.dart` | Sync tile against the real notifier, service and queue: durable work awaiting server acknowledgement is a non-spinning “N changes waiting to back up” state; an authoritative unavailable result adds “No connection to the server” without quoting SDK text; slow work is not mislabeled offline; delivered work disappears while the authoritative pull runs; and an unuploaded photo keeps the tile off “All data backed up” |
+| `test/features/settings/settings_sync_tile_test.dart` | Sync & Backup/Recovery tile against the real notifier, service and queue: durable work awaiting server acknowledgement is a non-spinning “N changes waiting to back up” state; an authoritative unavailable result adds “No connection to the server” without quoting SDK text; slow work is not mislabeled offline; delivered work disappears while the authoritative pull runs; an unuploaded photo keeps the tile off “All data backed up”; Backup & Recovery shows exact `X of Y photos backed up`, plain-English localized failure wording (never raw codes), `Verify & Back Up All`, `Recently Deleted` count, and never flashes “All data backed up” while loading |
 | `test/features/settings/settings_support_section_test.dart` | Support section offers feedback only: no donation link, tip jar, or outside page (Ko-fi removed app-wide, 2026-08-18 ruling) |
 | `test/features/settings/transfer_passphrase_sheet_test.dart` | Set/change/remove transfer passphrase: validation, file written with this device's key, flag and toasts |
+| `test/features/trash/recently_deleted_screen_test.dart` | Recently Deleted screen: empty state, 30-day retention explanation (only deleted items expire; active items never expire), Restore, Delete Permanently confirmation, and Empty Trash confirmation |
 | `test/widgets/splash_overlay_test.dart` | Splash animation completion gating |
 | `test/widgets/stage_badge_test.dart` | Per-stage label text, tint and text colour (one case per `PieceStage`) |
 | `test/widgets/tag_chip_test.dart` | Hash prefix, custom colour, stable palette pick for uncoloured tags, width cap |

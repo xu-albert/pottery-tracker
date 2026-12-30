@@ -6,6 +6,7 @@ part of 'photos_dao.dart';
 mixin _$PhotosDaoMixin on DatabaseAccessor<AppDatabase> {
   $PiecesTable get pieces => attachedDatabase.pieces;
   $PhotosTable get photos => attachedDatabase.photos;
+  $PhotoTrashTable get photoTrash => attachedDatabase.photoTrash;
   PhotosDaoManager get managers => PhotosDaoManager(this);
 }
 
@@ -16,4 +17,6 @@ class PhotosDaoManager {
       $$PiecesTableTableManager(_db.attachedDatabase, _db.pieces);
   $$PhotosTableTableManager get photos =>
       $$PhotosTableTableManager(_db.attachedDatabase, _db.photos);
+  $$PhotoTrashTableTableManager get photoTrash =>
+      $$PhotoTrashTableTableManager(_db.attachedDatabase, _db.photoTrash);
 }
