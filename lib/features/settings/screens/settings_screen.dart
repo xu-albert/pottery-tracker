@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -347,29 +346,92 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         return l10n.icloudVaultErrorDisabled;
       case 'quota_exceeded':
         return l10n.icloudVaultErrorQuota;
+      case 'empty_local_over_non_empty_vault':
+        return l10n.icloudVaultErrorEmptyOverwrite;
+      case 'unreadable_local_photo':
+        return l10n.icloudVaultErrorUnreadable;
       default:
         return l10n.icloudVaultErrorGeneric;
     }
   }
 
+  static String _localizedArchiveError(
+    AppLocalizations l10n,
+    ArchiveIntegrityErrorCode code,
+  ) {
+    switch (code) {
+      case ArchiveIntegrityErrorCode.missingFile:
+        return l10n.portableArchiveErrorMissing;
+      case ArchiveIntegrityErrorCode.checksumMismatch:
+      case ArchiveIntegrityErrorCode.corruptPhoto:
+        return l10n.portableArchiveErrorChecksum;
+      case ArchiveIntegrityErrorCode.unsupportedVersion:
+        return l10n.portableArchiveErrorVersion;
+      case ArchiveIntegrityErrorCode.corruptArchive:
+      case ArchiveIntegrityErrorCode.missingMetadata:
+      case ArchiveIntegrityErrorCode.unsafePath:
+        return l10n.portableArchiveErrorCorrupt;
+      case ArchiveIntegrityErrorCode.storageUnavailable:
+        return l10n.portableArchiveErrorGeneric;
+    }
+  }
+
   Future<void> _exportPortableArchive() async {
+    final confirmed = await confirmUnencryptedArchiveExport(context);
+    if (!confirmed || !mounted) return;
     final l10n = AppLocalizations.of(context)!;
     try {
       final result = await ref
           .read(localBackupStateProvider.notifier)
           .exportPortableArchive();
       if (!mounted || result == null) return;
+      final message = result.skippedUnreadablePhotos > 0
+          ? l10n.portableArchiveExportSuccessWithSkipped(
+              result.pieceCount,
+              result.photoCount,
+              result.skippedUnreadablePhotos,
+            )
+          : l10n.portableArchiveExportSuccess(
+              result.pieceCount,
+              result.photoCount,
+            );
+      AppSnackbar.show(context, message: message);
+    } on ArchiveRestoreRefusedException {
+      if (!mounted) return;
       AppSnackbar.show(
         context,
-        message: l10n.portableArchiveExportSuccess(
-          result.pieceCount,
-          result.photoCount,
-        ),
+        message: l10n.portableArchiveRestoreRefusedLocked,
       );
     } catch (_) {
       if (!mounted) return;
       AppSnackbar.show(context, message: l10n.portableArchiveExportFailed);
     }
+  }
+
+  Future<void> _confirmTurnOffICloudVault() async {
+    final l10n = AppLocalizations.of(context)!;
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => CupertinoAlertDialog(
+        title: Text(l10n.icloudVaultTurnOffConfirmTitle),
+        content: Text(l10n.icloudVaultTurnOffConfirmMessage),
+        actions: [
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10n.cancel),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l10n.icloudVaultTurnOff),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(localBackupStateProvider.notifier).declineLocalBackup();
   }
 
   Future<void> _restorePortableArchive(AuthState auth) async {
@@ -419,16 +481,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       AppSnackbar.show(context, message: message);
     } on ArchiveIntegrityException catch (e) {
       if (!mounted) return;
-      AppSnackbar.show(
-        context,
-        message: l10n.portableArchiveRestoreFailed(e.message),
-      );
-    } catch (e) {
+      AppSnackbar.show(context, message: _localizedArchiveError(l10n, e.code));
+    } catch (_) {
       if (!mounted) return;
-      AppSnackbar.show(
-        context,
-        message: l10n.portableArchiveRestoreFailed(e.toString()),
-      );
+      AppSnackbar.show(context, message: l10n.portableArchiveErrorGeneric);
     }
   }
 
@@ -457,16 +513,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       AppSnackbar.show(context, message: _localizedICloudError(l10n, e.code));
     } on ArchiveIntegrityException catch (e) {
       if (!mounted) return;
-      AppSnackbar.show(
-        context,
-        message: l10n.portableArchiveRestoreFailed(e.message),
-      );
-    } catch (e) {
+      AppSnackbar.show(context, message: _localizedArchiveError(l10n, e.code));
+    } catch (_) {
       if (!mounted) return;
-      AppSnackbar.show(
-        context,
-        message: l10n.portableArchiveRestoreFailed(e.toString()),
-      );
+      AppSnackbar.show(context, message: l10n.portableArchiveErrorGeneric);
     }
   }
 
@@ -484,7 +534,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (!isIOS) {
       final subtitle = localState.choice == LocalBackupChoice.declined
           ? l10n.icloudVaultDeclinedSubtitle
-          : l10n.localBackupConsentAndroidBody;
+          : l10n.androidLocalOnlyBackupSubtitle;
       return ListTile(
         leading: const Icon(Icons.cloud_off),
         title: Text(l10n.icloudVaultNotBackedUp),
@@ -540,6 +590,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
       );
     }
+    if (localSummary.failedCount > 0) {
+      subtitleLines.add(l10n.backupFailedCount(localSummary.failedCount));
+    }
+    if (localSummary.unrecoverableCount > 0) {
+      subtitleLines.add(
+        l10n.backupUnrecoverableCount(localSummary.unrecoverableCount),
+      );
+    }
     final verifiedAt = localSummary.lastVerifiedAt ?? localState.lastSyncedAt;
     if (verifiedAt != null) {
       subtitleLines.add(
@@ -547,9 +605,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
     }
 
+    final hasIssues =
+        localState.lastErrorCode != null ||
+        localSummary.failedCount > 0 ||
+        localSummary.unrecoverableCount > 0;
     final icon = localState.isSyncingVault
         ? Icons.cloud_sync
-        : (localState.lastErrorCode != null || localSummary.failedCount > 0)
+        : hasIssues
         ? Icons.cloud_off
         : localSummary.allBackedUp
         ? Icons.cloud_done
@@ -574,15 +636,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : TextButton(
-                  onPressed: () => ref
-                      .read(localBackupStateProvider.notifier)
-                      .syncICloudVaultNow(),
-                  child: Text(
-                    localState.lastErrorCode != null
-                        ? l10n.bannerRetryAction
-                        : l10n.icloudVaultBackUpNow,
-                  ),
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: () => ref
+                          .read(localBackupStateProvider.notifier)
+                          .syncICloudVaultNow(),
+                      child: Text(
+                        localState.lastErrorCode != null
+                            ? l10n.bannerRetryAction
+                            : l10n.icloudVaultBackUpNow,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _confirmTurnOffICloudVault,
+                      child: Text(l10n.icloudVaultTurnOff),
+                    ),
+                  ],
                 ),
         ),
         ListTile(
@@ -833,7 +904,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               successMessage: l10n.googleDisconnected,
             ),
           ),
-          if (Platform.isIOS)
+          if (defaultTargetPlatform == TargetPlatform.iOS)
             _providerTile(
               icon: Icons.apple,
               name: l10n.apple,
@@ -916,7 +987,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               AppSizes.sm,
             ),
             child: Text(
-              !Platform.isIOS
+              defaultTargetPlatform != TargetPlatform.iOS
                   ? l10n.transferExplanationAndroid
                   : auth.isSignedIn
                   ? l10n.transferExplanationSignedIn
@@ -924,7 +995,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
-          if (Platform.isIOS)
+          if (defaultTargetPlatform == TargetPlatform.iOS)
             ListTile(
               leading: const Icon(Icons.phonelink_lock_outlined),
               title: Text(l10n.transferPassphrase),

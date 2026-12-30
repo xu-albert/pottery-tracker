@@ -23,25 +23,28 @@ final pieceWriterProvider = Provider<PieceWriter>((ref) {
     inFlightTracker: sweeper.inFlightTracker,
     onCleanupFailed: sweeper.markPendingCleanup,
     onLocalLibraryChanged: () {
-      if (ref.read(authProvider).isSignedIn || ref.read(deviceLockedProvider)) {
+      final auth = ref.read(authProvider);
+      if (auth.status != AuthStatus.authenticated ||
+          auth.isSignedIn ||
+          ref.read(deviceLockedProvider) ||
+          ref.read(localDataOwnerProvider) != null) {
         return;
       }
       unawaited(
         ref.read(localBackupStateProvider.notifier).syncICloudVaultIfEnabled(),
       );
     },
-    onPermanentPhotoDeleted: (pieceId, photoId) async {
+    onPermanentPhotosDeleted: (deletedPhotos) async {
       final auth = ref.read(authProvider);
-      if (auth.isSignedIn) return;
+      if (auth.status != AuthStatus.authenticated ||
+          auth.isSignedIn ||
+          ref.read(deviceLockedProvider) ||
+          ref.read(localDataOwnerProvider) != null) {
+        return;
+      }
       await ref
-          .read(icloudVaultServiceProvider)
-          .onPermanentPhotoDeleted(
-            pieceId: pieceId,
-            photoId: photoId,
-            isSignedIn: auth.isSignedIn,
-            deviceLocked: ref.read(deviceLockedProvider),
-            localDataOwnerUid: ref.read(localDataOwnerProvider),
-          );
+          .read(localBackupStateProvider.notifier)
+          .onPermanentPhotosDeleted(deletedPhotos);
     },
     telemetry: ref.watch(telemetryServiceProvider),
   );

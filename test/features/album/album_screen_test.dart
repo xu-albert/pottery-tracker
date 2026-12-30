@@ -304,11 +304,90 @@ void main() {
           ],
         );
 
+        expect(find.text("1 photo couldn't back up"), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'suppresses local-only setup banner when user chose Keep on this phone only',
+      (tester) async {
+        await pumpApp(
+          tester,
+          const AlbumScreen(),
+          overrides: [
+            filteredPiecesProvider.overrideWith(
+              (ref) => Stream.value(<PieceWithCover>[]),
+            ),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: null),
+              ),
+            ),
+            localDataOwnerProvider.overrideWith((ref) => null),
+            photoBackupSummaryProvider.overrideWith(
+              (ref) => Stream.value(const PhotoBackupSummary(totalPhotos: 4)),
+            ),
+            localBackupStateProvider.overrideWith(
+              (ref) => _FixedLocalBackupNotifier(
+                ref,
+                const LocalBackupState(
+                  choice: LocalBackupChoice.declined,
+                  loaded: true,
+                ),
+              ),
+            ),
+          ],
+        );
+
         expect(
-          find.text('iCloud Drive backup needs attention.'),
+          find.textContaining('Photos are stored on this phone only'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'shows unrecoverable banner when local-only iCloud vault has unreadable photos',
+      (tester) async {
+        await pumpApp(
+          tester,
+          const AlbumScreen(),
+          overrides: [
+            filteredPiecesProvider.overrideWith(
+              (ref) => Stream.value(<PieceWithCover>[]),
+            ),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: null),
+              ),
+            ),
+            localDataOwnerProvider.overrideWith((ref) => null),
+            localPhotoBackupSummaryProvider.overrideWith(
+              (ref) => Stream.value(
+                const LocalPhotoBackupSummary(
+                  totalPhotos: 2,
+                  unrecoverableCount: 1,
+                ),
+              ),
+            ),
+            localBackupStateProvider.overrideWith(
+              (ref) => _FixedLocalBackupNotifier(
+                ref,
+                const LocalBackupState(
+                  choice: LocalBackupChoice.icloudVault,
+                  loaded: true,
+                ),
+              ),
+            ),
+          ],
+        );
+
+        expect(
+          find.text('1 photo is unreadable on this device'),
           findsOneWidget,
         );
-        expect(find.text('Retry'), findsOneWidget);
+        expect(find.text('Details'), findsOneWidget);
       },
     );
   });

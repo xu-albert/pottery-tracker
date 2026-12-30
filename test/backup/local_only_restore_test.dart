@@ -12,19 +12,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pottery_tracker/database/daos/photo_backup_dao.dart';
 import 'package:pottery_tracker/database/database.dart';
+import 'package:pottery_tracker/database/local_database_bootstrap.dart';
+import 'package:pottery_tracker/database/transfer_key_backup.dart';
+import 'package:pottery_tracker/providers/auth_provider.dart';
+import 'package:pottery_tracker/providers/database_provider.dart';
+import 'package:pottery_tracker/providers/local_backup_provider.dart';
+import 'package:pottery_tracker/providers/photo_encryption_provider.dart';
+import 'package:pottery_tracker/providers/photo_paths_provider.dart';
+import 'package:pottery_tracker/providers/piece_writer_provider.dart';
+import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/services/encryption_key_service.dart';
 import 'package:pottery_tracker/services/icloud_vault_service.dart';
 import 'package:pottery_tracker/services/local_backup_channel.dart';
 import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_encryption_service.dart';
+import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/portable_backup_service.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:pottery_tracker/services/sync_trigger.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/fake_secure_storage.dart';
+import '../helpers/fake_sqlcipher.dart';
 
 /// Builds a deterministic valid JPEG (> 100 bytes, SOI 0xFF 0xD8 ... EOI 0xFF 0xD9).
 Uint8List _makeValidJpeg(int seed, {int payloadBytes = 256}) {
@@ -585,7 +597,12 @@ void main() {
         (await dbA.photoBackupDao.getState('photo-1'))?.localBackupState,
         PhotoBackupStatus.backedUp,
       );
-      expect(await vaultA.hasVaultBackup(), isTrue);
+      expect(
+        await platform.readICloudVaultFile(
+          PortableBackupService.manifestFileName,
+        ),
+        isNotNull,
+      );
 
       // Re-syncing unchanged photos does not re-write photo blobs (only json + manifest).
       final writesBefore = platform.writeCount;
@@ -596,17 +613,57 @@ void main() {
       expect(resync.succeeded, isTrue);
       expect(platform.writeCount - writesBefore, 2); // journal + manifest only
 
-      // Permanently deleting photo-1 removes it from the vault immediately.
+      // Permanently deleting photo-1 via deletePhotosFromVault removes it immediately.
       await dbA.photosDao.deletePhoto('photo-1');
-      await vaultA.onPermanentPhotoDeleted(
-        pieceId: 'piece-1',
-        photoId: 'photo-1',
+      await vaultA.deletePhotosFromVault(
+        deletedPhotos: [(pieceId: 'piece-1', photoId: 'photo-1')],
         isSignedIn: false,
         deviceLocked: false,
       );
       final vaultFiles = await platform.listICloudVaultFiles();
       expect(vaultFiles, isNot(contains('photos/piece-1/photo-1.jpg')));
       expect(vaultFiles, contains('photos/piece-1/photo-2.jpg'));
+
+      // Empty local DB refuses to overwrite non-empty remote vault.
+      final emptyVaultCheck = ICloudVaultService(
+        db: dbB,
+        portableBackup: PortableBackupService(
+          db: dbB,
+          photoPaths: PhotoPaths(docsDirB.path),
+          photoEncryption: encB,
+        ),
+        platform: platform,
+      );
+      final emptyGuardRes = await emptyVaultCheck.syncVault(
+        isSignedIn: false,
+        deviceLocked: false,
+      );
+      expect(emptyGuardRes.succeeded, isFalse);
+      expect(emptyGuardRes.errorCode, 'empty_local_over_non_empty_vault');
+
+      // Foreign-locked vault restore is refused before touching iCloud.
+      await expectLater(
+        emptyVaultCheck.restoreFromVault(deviceLocked: true, isSignedIn: false),
+        throwsA(
+          isA<ArchiveRestoreRefusedException>().having(
+            (e) => e.reason,
+            'reason',
+            ArchiveRestoreRefusedReason.foreignLocked,
+          ),
+        ),
+      );
+
+      // Simulate an orphaned vault file from an offline permanent delete ->
+      // next syncVault prunes it via listICloudVaultFiles().
+      await platform.writeICloudVaultFile(
+        'photos/piece-1/orphan-deleted.jpg',
+        _makeValidJpeg(91),
+      );
+      await vaultA.syncVault(isSignedIn: false, deviceLocked: false);
+      expect(
+        await platform.listICloudVaultFiles(),
+        isNot(contains('photos/piece-1/orphan-deleted.jpg')),
+      );
 
       // Fresh wiped Device B restores remaining photo-2 and links from iCloud vault.
       final portableB = PortableBackupService(
@@ -644,6 +701,253 @@ void main() {
       await vaultA.deleteAllVaultData();
       expect(await platform.listICloudVaultFiles(), isEmpty);
       expect(await vaultA.readChoice(), LocalBackupChoice.unset);
+    },
+  );
+
+  test(
+    'POT-28 Part 2: legacy plaintext export, UNIQUE material collision remapping, Trash clearing, pre-existing file preservation, and foreign-lock export refusal',
+    () async {
+      final dbA = AppDatabase.forTesting(NativeDatabase.memory());
+      final dbB = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(() async {
+        await dbA.close();
+        await dbB.close();
+      });
+
+      final encA = PhotoEncryptionService(masterKey: 'plain-key-a');
+      final encB = PhotoEncryptionService(masterKey: 'plain-key-b');
+      final plainBytes = _makeValidJpeg(51, payloadBytes: 300);
+      await _seedSampleLibrary(
+        db: dbA,
+        docsDir: docsDirA,
+        encryption: encA,
+        photo1Bytes: plainBytes,
+        photo2Bytes: _makeValidJpeg(52, payloadBytes: 300),
+      );
+      // Overwrite photo-1 with unencrypted legacy plaintext JPEG bytes.
+      final legacyFile = File(
+        p.join(docsDirA.path, 'photos', 'piece-1', 'photo-1.jpg'),
+      );
+      await legacyFile.writeAsBytes(plainBytes, flush: true);
+
+      final exporter = PortableBackupService(
+        db: dbA,
+        photoPaths: PhotoPaths(docsDirA.path),
+        photoEncryption: encA,
+      );
+      final archiveFile = File(p.join(tempRoot.path, 'legacy.zip'));
+
+      // Foreign-locked export is refused.
+      await expectLater(
+        exporter.exportArchiveToFile(archiveFile, deviceLocked: true),
+        throwsA(
+          isA<ArchiveRestoreRefusedException>().having(
+            (e) => e.reason,
+            'reason',
+            ArchiveRestoreRefusedReason.foreignLocked,
+          ),
+        ),
+      );
+
+      // Legacy plaintext JPEG is exported via readPhotoBytes, not skipped.
+      final exported = await exporter.exportArchiveToFile(archiveFile);
+      expect(exported.photoCount, 2);
+      expect(exported.skippedUnreadablePhotos, 0);
+
+      // Pre-populate Device B with colliding UNIQUE(name) materials under
+      // different IDs and a pre-existing photo file that must survive a failed
+      // restore.
+      final now = DateTime.utc(2026, 1, 1);
+      await dbB
+          .into(dbB.clayOptions)
+          .insert(
+            ClayOptionsCompanion.insert(
+              id: 'existing-clay',
+              name: 'B-Mix',
+              createdAt: now,
+            ),
+          );
+      await dbB
+          .into(dbB.glazeOptions)
+          .insert(
+            GlazeOptionsCompanion.insert(
+              id: 'existing-glaze',
+              name: 'Celadon',
+              createdAt: now,
+            ),
+          );
+      await dbB
+          .into(dbB.tagOptions)
+          .insert(
+            TagOptionsCompanion.insert(
+              id: 'existing-tag',
+              name: 'mug',
+              createdAt: now,
+            ),
+          );
+      await dbB.trashDao.trashPiece('piece-1', trashedAt: now);
+      await dbB.trashDao.trashPhoto('photo-1', 'piece-1', trashedAt: now);
+
+      final existingPhotoB = File(
+        p.join(docsDirB.path, 'photos', 'piece-1', 'photo-1.jpg'),
+      );
+      await existingPhotoB.parent.create(recursive: true);
+      final sentinel = encB.encrypt(_makeValidJpeg(99));
+      await existingPhotoB.writeAsBytes(sentinel, flush: true);
+
+      final importerB = PortableBackupService(
+        db: dbB,
+        photoPaths: PhotoPaths(docsDirB.path),
+        photoEncryption: encB,
+      );
+
+      // Failed restore (tampered archive) must NOT delete pre-existing photo.
+      final decoded = ZipDecoder().decodeBytes(await archiveFile.readAsBytes());
+      final badArchive = Archive();
+      for (final f in decoded.files) {
+        final bytes = Uint8List.fromList(f.content as List<int>);
+        if (f.name.endsWith('photo-2.jpg')) bytes[5] ^= 0xFF;
+        badArchive.addFile(ArchiveFile(f.name, bytes.length, bytes));
+      }
+      final badZip = File(p.join(tempRoot.path, 'bad.zip'));
+      await badZip.writeAsBytes(ZipEncoder().encode(badArchive));
+      await expectLater(
+        importerB.importArchiveFromFile(
+          badZip,
+          deviceLocked: false,
+          isSignedIn: false,
+        ),
+        throwsA(isA<ArchiveIntegrityException>()),
+      );
+      expect(await existingPhotoB.exists(), isTrue);
+      expect(await existingPhotoB.readAsBytes(), sentinel);
+
+      // Valid restore remaps colliding material IDs and clears Trash rows.
+      final imported = await importerB.importArchiveFromFile(
+        archiveFile,
+        deviceLocked: false,
+        isSignedIn: false,
+      );
+      expect(imported.pieceCount, 1);
+      expect(
+        (await dbB.select(dbB.pieceGlazes).get()).single.glazeOptionId,
+        'existing-glaze',
+      );
+      expect(
+        (await dbB.select(dbB.pieceTags).get()).single.tagOptionId,
+        'existing-tag',
+      );
+      expect(await dbB.trashDao.isPieceTrashed('piece-1'), isFalse);
+      expect(await dbB.trashDao.isPhotoTrashed('photo-1'), isFalse);
+    },
+  );
+
+  test(
+    'POT-28 Part 2: LocalBackupNotifier, PieceWriter, PhotoHealthService icloud_vault mode, and LocalDatabaseBootstrap discard integration',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(() async => db.close());
+
+      final enc = PhotoEncryptionService(masterKey: 'notifier-key');
+      await _seedSampleLibrary(
+        db: db,
+        docsDir: docsDirA,
+        encryption: enc,
+        photo1Bytes: _makeValidJpeg(61, payloadBytes: 240),
+        photo2Bytes: _makeValidJpeg(62, payloadBytes: 240),
+      );
+      // Add a 0-photo piece to prove permanentlyDeletePiece triggers vault sync.
+      final now = DateTime.utc(2026, 6, 15);
+      await db
+          .into(db.pieces)
+          .insert(
+            PiecesCompanion.insert(
+              id: 'piece-empty',
+              title: const Value('Zero Photo Piece'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+
+      final platform = _FilesystemLocalBackupPlatform(vaultDir);
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          photoPathsProvider.overrideWithValue(PhotoPaths(docsDirA.path)),
+          photoEncryptionProvider.overrideWithValue(enc),
+          localBackupPlatformProvider.overrideWithValue(platform),
+          authProvider.overrideWith(
+            (_) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.authenticated, uid: null),
+            ),
+          ),
+          localDataOwnerProvider.overrideWith((ref) => null),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Enable iCloud vault via LocalBackupNotifier.
+      final enableRes = await container
+          .read(localBackupStateProvider.notifier)
+          .enableICloudVault();
+      expect(enableRes.succeeded, isTrue);
+      expect(enableRes.backedUpPhotos, 2);
+
+      // PhotoHealthService reports icloud_vault mode using localBackupState.
+      final health = await PhotoHealthService(isFirebaseReady: () => false)
+          .computeSnapshot(
+            db: db,
+            photoPaths: PhotoPaths(docsDirA.path),
+            trigger: PhotoHealthTrigger.startup,
+            photoEncryption: enc,
+            backupMode: 'icloud_vault',
+          );
+      expect(health.backupMode, 'icloud_vault');
+      expect(health.backedUpCount, 2);
+      expect(health.pendingBackupCount, 0);
+
+      // Permanently deleting 0-photo piece via PieceWriter routes through
+      // LocalBackupNotifier and updates the vault.
+      final writesBeforeZeroDelete = platform.writeCount;
+      await container
+          .read(pieceWriterProvider)
+          .permanentlyDeletePiece('piece-empty');
+      expect(platform.writeCount, greaterThan(writesBeforeZeroDelete));
+
+      // LocalDatabaseBootstrap.startFresh() clears ICloudVaultService prefs.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        ICloudVaultService.localBackupChoiceKey,
+        LocalBackupChoice.icloudVault.storageValue,
+      );
+      FlutterSecureStoragePlatform.instance = FakeSecureStoragePlatform();
+      final bootstrapDir = await Directory(
+        p.join(tempRoot.path, 'boot'),
+      ).create();
+      final bootstrapTmp = await Directory(
+        p.join(tempRoot.path, 'boot_tmp'),
+      ).create();
+      final dbFile = File(p.join(bootstrapDir.path, AppDatabase.fileName));
+      await dbFile.writeAsBytes([1, 2, 3, 4]);
+      final bootstrap = LocalDatabaseBootstrap(
+        documentsDir: bootstrapDir,
+        temporaryDir: bootstrapTmp,
+        keys: EncryptionKeyService(),
+        prefs: prefs,
+        transferBackup: TransferKeyBackup(
+          documentsDir: bootstrapDir,
+          keyDatabase: fakeSqlCipher,
+        ),
+        openEncrypted: (file, key) async => AppDatabase.forTesting(
+          NativeDatabase(file, setup: (raw) => fakeSqlCipher(raw, key)),
+        ),
+      );
+      final launch = await bootstrap.launch();
+      expect(launch, isA<LocalDatabaseUnreadable>());
+      final recoveredDb = await (launch as LocalDatabaseUnreadable).recovery
+          .startFresh();
+      await recoveredDb.close();
+      expect(prefs.getString(ICloudVaultService.localBackupChoiceKey), isNull);
     },
   );
 

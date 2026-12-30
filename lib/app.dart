@@ -60,9 +60,25 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
   }
 
   Future<void> _syncICloudVaultIfLocalOnly() async {
-    if (!mounted || ref.read(deviceLockedProvider)) return;
+    if (!mounted) return;
+    final sweeper = ref.read(orphanPhotoSweeperProvider);
+    if (sweeper.isPaused || ref.read(deviceLockedProvider)) return;
     final auth = ref.read(authProvider);
-    if (auth.isSignedIn || ref.read(localDataOwnerProvider) != null) return;
+    if (auth.status != AuthStatus.authenticated ||
+        auth.isSignedIn ||
+        ref.read(localDataOwnerProvider) != null) {
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted ||
+        sweeper.isPaused ||
+        ref.read(deviceLockedProvider) ||
+        ref.read(authProvider).status != AuthStatus.authenticated ||
+        ref.read(authProvider).isSignedIn ||
+        ref.read(localDataOwnerProvider) != null ||
+        prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+      return;
+    }
     await ref
         .read(localBackupStateProvider.notifier)
         .syncICloudVaultIfEnabled();
@@ -71,8 +87,10 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
   Future<void> _runStartupTrashPurge() async {
     if (_didStartupTrashPurge) return;
     final ran = await _purgeExpiredTrash();
-    if (ran) _didStartupTrashPurge = true;
-    unawaited(_syncICloudVaultIfLocalOnly());
+    if (ran) {
+      _didStartupTrashPurge = true;
+      unawaited(_syncICloudVaultIfLocalOnly());
+    }
   }
 
   Future<void> _retryPendingPhotoUploads() async {

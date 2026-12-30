@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,32 @@ import '../../../core/constants/app_sizes.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../providers/local_backup_provider.dart';
 import '../../../widgets/app_snackbar.dart';
+
+/// Prompts the user to confirm exporting an unencrypted, user-managed `.zip`
+/// backup archive before decrypting photos out of the app sandbox.
+Future<bool> confirmUnencryptedArchiveExport(BuildContext context) async {
+  final l10n = AppLocalizations.of(context)!;
+  final confirmed = await showCupertinoDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => CupertinoAlertDialog(
+      title: Text(l10n.localBackupUnencryptedExportTitle),
+      content: Text(l10n.localBackupUnencryptedExportMessage),
+      actions: [
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(l10n.cancel),
+        ),
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(l10n.localBackupExportAction),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
 
 /// Shows the plain opt-in consent sheet before enabling off-device local-only
 /// backup (iCloud Drive Vault on iOS, Portable Backup Archive on iOS/Android)
@@ -58,6 +85,10 @@ class _LocalBackupConsentSheetState
         AppSnackbar.show(context, message: l10n.icloudVaultErrorDisabled);
       } else if (result.errorCode == 'quota_exceeded') {
         AppSnackbar.show(context, message: l10n.icloudVaultErrorQuota);
+      } else if (result.errorCode == 'empty_local_over_non_empty_vault') {
+        AppSnackbar.show(context, message: l10n.icloudVaultErrorEmptyOverwrite);
+      } else if (result.errorCode == 'unreadable_local_photo') {
+        AppSnackbar.show(context, message: l10n.icloudVaultErrorUnreadable);
       } else {
         AppSnackbar.show(context, message: l10n.icloudVaultErrorGeneric);
       }
@@ -68,6 +99,9 @@ class _LocalBackupConsentSheetState
 
   Future<void> _exportArchive() async {
     if (_busy) return;
+    final confirmed = await confirmUnencryptedArchiveExport(context);
+    if (!confirmed || !mounted) return;
+
     setState(() => _busy = true);
     final l10n = AppLocalizations.of(context)!;
     try {
@@ -77,13 +111,17 @@ class _LocalBackupConsentSheetState
       if (!mounted) return;
       Navigator.of(context).pop();
       if (result != null) {
-        AppSnackbar.show(
-          context,
-          message: l10n.portableArchiveExportSuccess(
-            result.pieceCount,
-            result.photoCount,
-          ),
-        );
+        final message = result.skippedUnreadablePhotos > 0
+            ? l10n.portableArchiveExportSuccessWithSkipped(
+                result.pieceCount,
+                result.photoCount,
+                result.skippedUnreadablePhotos,
+              )
+            : l10n.portableArchiveExportSuccess(
+                result.pieceCount,
+                result.photoCount,
+              );
+        AppSnackbar.show(context, message: message);
       }
     } catch (_) {
       if (!mounted) return;
@@ -137,6 +175,11 @@ class _LocalBackupConsentSheetState
             const SizedBox(height: AppSizes.sm),
             Text(
               l10n.localBackupOfflineLimitNote,
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: AppSizes.sm),
+            Text(
+              l10n.localBackupPassphraseHint,
               style: theme.textTheme.bodySmall,
             ),
           ],

@@ -35,6 +35,7 @@ class ICloudVaultSyncResult {
     required this.succeeded,
     required this.backedUpPhotos,
     required this.totalPhotos,
+    this.unrecoverablePhotos = 0,
     this.errorCode,
     this.verifiedAt,
   });
@@ -42,9 +43,11 @@ class ICloudVaultSyncResult {
   final bool succeeded;
   final int backedUpPhotos;
   final int totalPhotos;
+  final int unrecoverablePhotos;
 
   /// One of `icloud_disabled`, `quota_exceeded`, `offline_waiting`,
-  /// `io_error`, `unsupported_platform`, or `null` on success.
+  /// `empty_local_over_non_empty_vault`, `unreadable_local_photo`,
+  /// `io_error`, `unsupported_platform`, `not_local_only`, or `null` on success.
   final String? errorCode;
   final DateTime? verifiedAt;
 }
@@ -98,8 +101,8 @@ class ICloudVaultService {
   }
 
   /// Clears all persisted local-backup preferences. Called by
-  /// `SyncService.deleteLocalData` so a leaving user's choice never leaks into
-  /// the next account or session.
+  /// `SyncService.deleteLocalData` and `LocalDatabaseBootstrap._discard` so a
+  /// leaving user's choice never leaks into the next account or session.
   static Future<void> clearPreferences(SharedPreferences prefs) async {
     await prefs.remove(localBackupChoiceKey);
     await prefs.remove(localBackupLastSyncedAtKey);
@@ -107,13 +110,18 @@ class ICloudVaultService {
   }
 
   /// Backfills all existing active photos and journal metadata into the iCloud
-  /// Drive vault, skipping photos already verified with a matching SHA-256.
+  /// Drive vault, prunes vault files for permanently deleted photos, and skips
+  /// photos already verified with a matching SHA-256.
   ///
-  /// Never runs for signed-in accounts or foreign-locked devices.
+  /// Never runs for signed-in accounts or foreign-locked devices. Refuses to
+  /// overwrite a non-empty remote vault from an empty local library unless
+  /// [allowEmptyOverwrite] is explicitly true (e.g. after the user deleted the
+  /// last piece).
   Future<ICloudVaultSyncResult> syncVault({
     required bool isSignedIn,
     required bool deviceLocked,
     String? localDataOwnerUid,
+    bool allowEmptyOverwrite = false,
   }) async {
     if (isSignedIn || deviceLocked || localDataOwnerUid != null) {
       return const ICloudVaultSyncResult(
@@ -137,14 +145,10 @@ class ICloudVaultService {
       );
     }
 
-    final payload = await _portableBackup.buildPayload();
-    final existingStates = {
-      for (final row in await _db.photoBackupDao.getAllStates())
-        row.photoId: row,
-    };
-
-    // Read remote manifest if present so unchanged photos are not re-written.
+    // Read remote manifest if present so unchanged photos are not re-written
+    // and an empty local DB never silently overwrites a non-empty remote vault.
     Map<String, String> remoteShaByPath = const {};
+    var remoteHasItems = false;
     try {
       final rawManifest = await _platform.readICloudVaultFile(
         PortableBackupService.manifestFileName,
@@ -152,6 +156,9 @@ class ICloudVaultService {
       if (rawManifest != null) {
         final decoded =
             jsonDecode(utf8.decode(rawManifest)) as Map<String, dynamic>;
+        final remotePieces = (decoded['pieceCount'] as num?)?.toInt() ?? 0;
+        final remotePhotos = (decoded['photoCount'] as num?)?.toInt() ?? 0;
+        remoteHasItems = remotePieces > 0 || remotePhotos > 0;
         final files = decoded['files'];
         if (files is Map<String, dynamic>) {
           remoteShaByPath = {
@@ -166,12 +173,52 @@ class ICloudVaultService {
       // Corrupt or missing remote manifest — rewrite everything cleanly.
     }
 
+    final payload = await _portableBackup.buildPayload();
+    if (!allowEmptyOverwrite &&
+        payload.pieceCount == 0 &&
+        payload.photoCount == 0 &&
+        remoteHasItems) {
+      const code = 'empty_local_over_non_empty_vault';
+      await prefs.setString(localBackupLastErrorKey, code);
+      return const ICloudVaultSyncResult(
+        succeeded: false,
+        backedUpPhotos: 0,
+        totalPhotos: 0,
+        errorCode: code,
+      );
+    }
+
+    final existingStates = {
+      for (final row in await _db.photoBackupDao.getAllStates())
+        row.photoId: row,
+    };
+
+    // Match buildPayload's active photo set: exclude both photoTrash AND
+    // photos belonging to trashed pieces (pieceTrash).
+    final trashedPieceIds = (await _db.select(_db.pieceTrash).get())
+        .map((r) => r.pieceId)
+        .toSet();
+    final trashedPhotoIds = (await _db.select(_db.photoTrash).get())
+        .map((r) => r.photoId)
+        .toSet();
+    final allDbPhotos = await _db.photosDao.getAllPhotos(includeTrashed: true);
+    final retainedVaultPaths = {
+      for (final photo in allDbPhotos)
+        PhotoPaths.relativeMainPath(photo.pieceId, photo.id),
+    };
+    final activePhotos = [
+      for (final photo in allDbPhotos)
+        if (!trashedPhotoIds.contains(photo.id) &&
+            !trashedPieceIds.contains(photo.pieceId))
+          photo,
+    ];
+
     final now = _now();
     var backedUp = 0;
+    var unrecoverable = 0;
     String? firstError;
 
     // Upload each active photo that is missing or has a different SHA-256.
-    final activePhotos = await _db.photosDao.getAllPhotos();
     for (final photo in activePhotos) {
       final relPath = PhotoPaths.relativeMainPath(photo.pieceId, photo.id);
       final plainBytes = payload.photoBytesByPath[relPath];
@@ -179,6 +226,7 @@ class ICloudVaultService {
       final existing = existingStates[photo.id];
 
       if (plainBytes == null || expectedSha == null) {
+        unrecoverable++;
         await _db.photoBackupDao.upsertState(
           PhotoBackupStatesCompanion(
             photoId: Value(photo.id),
@@ -235,6 +283,26 @@ class ICloudVaultService {
       );
     }
 
+    // Prune vault photos that were permanently deleted (no longer in db.photos
+    // even with includeTrashed: true, so 30-day Trash copies remain intact
+    // until permanently deleted). Converges any permanent deletes that happened
+    // while offline.
+    try {
+      final vaultFiles = await _platform.listICloudVaultFiles();
+      for (final filePath in vaultFiles) {
+        if (!filePath.startsWith('photos/')) continue;
+        if (!retainedVaultPaths.contains(filePath)) {
+          try {
+            await _platform.deleteICloudVaultFile(filePath);
+          } catch (_) {
+            // Will be retried on the next vault sync.
+          }
+        }
+      }
+    } catch (_) {
+      // Listing failed; pruning will run on the next sync.
+    }
+
     // Write journal JSON and manifest last so manifest.json is only updated
     // once every referenced photo is present in the vault.
     if (firstError == null) {
@@ -254,13 +322,16 @@ class ICloudVaultService {
       }
     }
 
-    if (firstError != null) {
-      await prefs.setString(localBackupLastErrorKey, firstError);
+    final effectiveError =
+        firstError ?? (unrecoverable > 0 ? 'unreadable_local_photo' : null);
+    if (effectiveError != null) {
+      await prefs.setString(localBackupLastErrorKey, effectiveError);
       return ICloudVaultSyncResult(
         succeeded: false,
         backedUpPhotos: backedUp,
         totalPhotos: activePhotos.length,
-        errorCode: firstError,
+        unrecoverablePhotos: unrecoverable,
+        errorCode: effectiveError,
       );
     }
 
@@ -273,61 +344,63 @@ class ICloudVaultService {
       succeeded: true,
       backedUpPhotos: backedUp,
       totalPhotos: activePhotos.length,
+      unrecoverablePhotos: 0,
       verifiedAt: now,
     );
   }
 
-  /// Removes a permanently deleted photo from the iCloud Drive vault and
-  /// refreshes `journal_backup_v1.json` + `manifest.json` when iCloud vault is
-  /// opted in for a local-only user.
-  Future<void> onPermanentPhotoDeleted({
-    required String pieceId,
-    required String photoId,
+  /// Removes permanently deleted photos from the iCloud Drive vault and
+  /// performs one coalesced vault refresh (even for 0-photo pieces).
+  Future<ICloudVaultSyncResult?> deletePhotosFromVault({
+    required List<({String pieceId, String photoId})> deletedPhotos,
     required bool isSignedIn,
     required bool deviceLocked,
     String? localDataOwnerUid,
   }) async {
-    if (isSignedIn || deviceLocked || localDataOwnerUid != null) return;
+    if (isSignedIn || deviceLocked || localDataOwnerUid != null) return null;
     final choice = await readChoice();
-    if (choice != LocalBackupChoice.icloudVault) return;
-    final relPath = PhotoPaths.relativeMainPath(pieceId, photoId);
-    try {
-      await _platform.deleteICloudVaultFile(relPath);
-    } catch (_) {}
-    await syncVault(
+    if (choice != LocalBackupChoice.icloudVault) return null;
+
+    for (final item in deletedPhotos) {
+      final relPath = PhotoPaths.relativeMainPath(item.pieceId, item.photoId);
+      try {
+        await _platform.deleteICloudVaultFile(relPath);
+      } catch (_) {
+        // Offline/transient delete failure will be pruned via listICloudVaultFiles
+        // on the next successful syncVault pass.
+      }
+    }
+    return syncVault(
       isSignedIn: isSignedIn,
       deviceLocked: deviceLocked,
       localDataOwnerUid: localDataOwnerUid,
+      allowEmptyOverwrite: true,
     );
   }
 
   /// Immediately purges the entire iCloud Drive vault directory (called on
-  /// Delete All Data for local-only users).
+  /// Delete All Data for opted-in local-only users). Propagates platform
+  /// failures after clearing local preferences so callers never silently hide
+  /// a failed purge.
   Future<void> deleteAllVaultData() async {
+    Object? platformError;
+    StackTrace? platformStack;
     try {
       await _platform.deleteICloudVaultAll();
-    } catch (_) {}
+    } catch (e, st) {
+      platformError = e;
+      platformStack = st;
+    }
     final prefs = await SharedPreferences.getInstance();
     await clearPreferences(prefs);
-  }
-
-  /// Checks whether a valid `manifest.json` exists in the iCloud Drive vault.
-  Future<bool> hasVaultBackup() async {
-    final availability = await _platform.isICloudAvailable();
-    if (!availability.available) return false;
-    try {
-      final manifest = await _platform.readICloudVaultFile(
-        PortableBackupService.manifestFileName,
-      );
-      return manifest != null && manifest.isNotEmpty;
-    } catch (_) {
-      return false;
+    if (platformError != null) {
+      Error.throwWithStackTrace(platformError, platformStack!);
     }
   }
 
   /// Restores the entire journal and full-size photos from the iCloud Drive
-  /// vault onto this device, verifying every SHA-256 and JPEG marker before
-  /// mutating local state.
+  /// vault onto this device, verifying every policy rule, path segment,
+  /// SHA-256, and JPEG marker before mutating local state.
   Future<PortableBackupImportResult> restoreFromVault({
     required bool deviceLocked,
     required bool isSignedIn,
@@ -335,6 +408,14 @@ class ICloudVaultService {
     String? localDataOwnerUid,
     bool allowSignedInRestore = false,
   }) async {
+    PortableBackupService.guardRestorePolicy(
+      deviceLocked: deviceLocked,
+      isSignedIn: isSignedIn,
+      currentUid: currentUid,
+      localDataOwnerUid: localDataOwnerUid,
+      allowSignedInRestore: allowSignedInRestore,
+    );
+
     final availability = await _platform.isICloudAvailable();
     if (!availability.available) {
       throw LocalBackupPlatformException(
@@ -351,6 +432,7 @@ class ICloudVaultService {
     if (manifestBytes == null || journalBytes == null) {
       throw const ArchiveIntegrityException(
         'No Potter Journal backup was found in iCloud Drive.',
+        code: ArchiveIntegrityErrorCode.missingFile,
       );
     }
 
@@ -360,6 +442,7 @@ class ICloudVaultService {
     } catch (e) {
       throw ArchiveIntegrityException(
         'iCloud backup metadata is unreadable: $e',
+        code: ArchiveIntegrityErrorCode.missingMetadata,
       );
     }
 
@@ -367,8 +450,10 @@ class ICloudVaultService {
         .cast<Map<String, dynamic>>();
     final photoBytesByPath = <String, Uint8List>{};
     for (final photoJson in photosList) {
-      final archivePath = photoJson['archivePath'] as String? ?? '';
-      if (archivePath.isEmpty) continue;
+      final rawPath = photoJson['archivePath'] as String? ?? '';
+      if (rawPath.isEmpty) continue;
+      // Validate path BEFORE passing it to the native iCloud reader.
+      final archivePath = PortableBackupService.validateArchivePath(rawPath);
       final bytes = await _platform.readICloudVaultFile(archivePath);
       if (bytes != null) {
         photoBytesByPath[archivePath] = bytes;

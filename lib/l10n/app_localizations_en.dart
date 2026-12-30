@@ -735,7 +735,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get transferExplanationAndroid =>
-      'Pottery kept only on this phone stays on this phone: the app keeps its data out of Android backups and phone-to-phone transfers, so it can\'t be moved to a new phone. Signing in backs it up to your account instead, and it comes back by signing in on the new phone.';
+      'Pottery kept only on this phone stays out of Android backups and phone-to-phone transfers. Export a portable backup archive or sign in to move your journal to a new phone.';
 
   @override
   String get setTransferPassphrase => 'Set transfer passphrase';
@@ -933,7 +933,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bannerLocalOnlyMessage =>
-      'Photos are stored on this phone only. Sign in to enable cloud backup.';
+      'Photos are stored on this phone only. Set up backup to protect them.';
 
   @override
   String get bannerBackupSetupAction => 'Set Up';
@@ -1004,7 +1004,84 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get localBackupOfflineLimitNote =>
-      'When offline, new photos wait for a connection and are not yet protected against phone loss.';
+      'iCloud Drive copies are protected by your Apple iCloud account (not this device\'s key). Permanently deleting an item or deleting all data removes it from your iCloud Drive backup immediately. When offline, new photos wait for a connection and are not yet protected against phone loss.';
+
+  @override
+  String get localBackupPassphraseHint =>
+      'You can also set an iOS Transfer Passphrase in Settings to unlock an iCloud or Finder phone backup on a new iPhone.';
+
+  @override
+  String get localBackupUnencryptedExportTitle => 'Export unencrypted backup?';
+
+  @override
+  String get localBackupUnencryptedExportMessage =>
+      'Portable backup archives are saved as unencrypted .zip files so you always own your data. Protect the file where you store it — deleting items in Potter Journal will not delete archives you saved elsewhere.';
+
+  @override
+  String get localBackupExportAction => 'Export Archive';
+
+  @override
+  String portableArchiveExportSuccessWithSkipped(
+    int pieces,
+    int photos,
+    int skipped,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      pieces,
+      locale: localeName,
+      other: 'Exported $pieces pieces',
+      one: 'Exported 1 piece',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      photos,
+      locale: localeName,
+      other: '$photos photos',
+      one: '1 photo',
+    );
+    return '$_temp0, $_temp1 ($skipped unreadable skipped)';
+  }
+
+  @override
+  String get icloudVaultTurnOff => 'Turn Off';
+
+  @override
+  String get icloudVaultTurnOffConfirmTitle => 'Turn off iCloud Drive backup?';
+
+  @override
+  String get icloudVaultTurnOffConfirmMessage =>
+      'New photos will stay on this phone only and will not be backed up automatically. Existing files already in your iCloud Drive are kept until you delete them.';
+
+  @override
+  String get icloudVaultErrorEmptyOverwrite =>
+      'This phone has no pieces yet, while an older backup exists in iCloud Drive. Restore from iCloud Drive instead of overwriting it.';
+
+  @override
+  String get icloudVaultErrorUnreadable =>
+      'One or more photos on this phone could not be read and were not backed up to iCloud Drive.';
+
+  @override
+  String get androidLocalOnlyBackupSubtitle =>
+      'Not backed up automatically. Export a portable backup archive below or sign in.';
+
+  @override
+  String get portableArchiveErrorCorrupt =>
+      'That backup file is damaged or not a valid Potter Journal backup.';
+
+  @override
+  String get portableArchiveErrorChecksum =>
+      'That backup failed verification because a photo or file was modified or incomplete.';
+
+  @override
+  String get portableArchiveErrorVersion =>
+      'That backup was created by a newer version of Potter Journal.';
+
+  @override
+  String get portableArchiveErrorMissing =>
+      'No Potter Journal backup was found at that location.';
+
+  @override
+  String get portableArchiveErrorGeneric =>
+      'Could not restore backup. Try again or choose another archive.';
 
   @override
   String get localBackupDeclineWarning =>

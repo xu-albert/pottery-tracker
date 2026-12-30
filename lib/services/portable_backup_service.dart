@@ -15,7 +15,7 @@ import 'photo_encryption_service.dart';
 import 'photo_paths.dart';
 import 'sync_trigger.dart';
 
-/// Why a backup archive or iCloud vault restore was refused before touching
+/// Why a backup archive or iCloud vault operation was refused before touching
 /// the database or photo files.
 enum ArchiveRestoreRefusedReason {
   /// The device is locked read-only (foreign pottery or pending wipe).
@@ -27,8 +27,8 @@ enum ArchiveRestoreRefusedReason {
   signedInRequiresConfirmation,
 }
 
-/// Thrown when restoring an archive or vault would violate cross-account
-/// isolation or device-lock invariants.
+/// Thrown when restoring or exporting an archive or vault would violate
+/// cross-account isolation or device-lock invariants.
 class ArchiveRestoreRefusedException implements Exception {
   const ArchiveRestoreRefusedException(this.reason);
 
@@ -38,15 +38,33 @@ class ArchiveRestoreRefusedException implements Exception {
   String toString() => 'ArchiveRestoreRefusedException($reason)';
 }
 
+/// Sanitized reason code for [ArchiveIntegrityException] so UI can display
+/// plain-English localized messages without leaking internal paths or raw
+/// exception strings.
+enum ArchiveIntegrityErrorCode {
+  missingFile,
+  corruptArchive,
+  missingMetadata,
+  unsupportedVersion,
+  checksumMismatch,
+  corruptPhoto,
+  unsafePath,
+  storageUnavailable,
+}
+
 /// Thrown when an archive or vault fails format, path, JPEG, or SHA-256
 /// integrity checks before any local state is mutated.
 class ArchiveIntegrityException implements Exception {
-  const ArchiveIntegrityException(this.message);
+  const ArchiveIntegrityException(
+    this.message, {
+    this.code = ArchiveIntegrityErrorCode.corruptArchive,
+  });
 
   final String message;
+  final ArchiveIntegrityErrorCode code;
 
   @override
-  String toString() => 'ArchiveIntegrityException: $message';
+  String toString() => 'ArchiveIntegrityException($code): $message';
 }
 
 /// Summary of an exported Portable Backup Archive.
@@ -148,6 +166,63 @@ class PortableBackupService {
   final SyncTrigger? _syncTrigger;
   final DateTime Function() _now;
 
+  /// Validates that [rawPath] is a safe relative archive path with no
+  /// traversal (`..`), leading slash, or NUL bytes.
+  static String validateArchivePath(String rawPath) {
+    final normalized = rawPath.replaceAll('\\', '/');
+    if (normalized.isEmpty ||
+        normalized.startsWith('/') ||
+        normalized.contains('..') ||
+        normalized.contains('\x00')) {
+      throw ArchiveIntegrityException(
+        'Unsafe path in backup.',
+        code: ArchiveIntegrityErrorCode.unsafePath,
+      );
+    }
+    return normalized;
+  }
+
+  /// Validates that an entity identifier ([segment]) is a single safe path
+  /// segment containing no path separators, traversal tokens, or NUL bytes.
+  static String validateSafeSegment(String segment) {
+    if (segment.isEmpty ||
+        segment == '.' ||
+        segment == '..' ||
+        segment.contains('/') ||
+        segment.contains('\\') ||
+        segment.contains('\x00')) {
+      throw const ArchiveIntegrityException(
+        'Unsafe identifier in backup.',
+        code: ArchiveIntegrityErrorCode.unsafePath,
+      );
+    }
+    return segment;
+  }
+
+  /// Enforces device-lock and cross-account restore policy before reading or
+  /// mutating any local or remote backup data.
+  static void guardRestorePolicy({
+    required bool deviceLocked,
+    required bool isSignedIn,
+    String? currentUid,
+    String? localDataOwnerUid,
+    required bool allowSignedInRestore,
+  }) {
+    final foreignOwner =
+        localDataOwnerUid != null &&
+        (currentUid == null || currentUid != localDataOwnerUid);
+    if (deviceLocked || foreignOwner) {
+      throw const ArchiveRestoreRefusedException(
+        ArchiveRestoreRefusedReason.foreignLocked,
+      );
+    }
+    if ((isSignedIn || localDataOwnerUid != null) && !allowSignedInRestore) {
+      throw const ArchiveRestoreRefusedException(
+        ArchiveRestoreRefusedReason.signedInRequiresConfirmation,
+      );
+    }
+  }
+
   /// Builds the deterministic, open-format journal snapshot and manifest from
   /// the active (non-trashed) local library.
   Future<JournalBackupPayload> buildPayload() async {
@@ -197,7 +272,9 @@ class PortableBackupService {
       }
       Uint8List plainBytes;
       try {
-        plainBytes = _photoEncryption.decrypt(await file.readAsBytes());
+        // readPhotoBytes handles both PTE1-encrypted files and legacy
+        // plaintext JPEGs that have not yet been migrated.
+        plainBytes = await _photoEncryption.readPhotoBytes(file);
       } catch (_) {
         skippedUnreadable++;
         continue;
@@ -336,10 +413,17 @@ class PortableBackupService {
 
   /// Exports the active journal into an open `.zip` file at [outputFile] using
   /// an atomic `.tmp` + rename write so a failed export never leaves a half-
-  /// written archive behind.
+  /// written archive behind. Refuses to export when [deviceLocked] is true.
   Future<PortableBackupExportResult> exportArchiveToFile(
-    File outputFile,
-  ) async {
+    File outputFile, {
+    bool deviceLocked = false,
+  }) async {
+    if (deviceLocked) {
+      throw const ArchiveRestoreRefusedException(
+        ArchiveRestoreRefusedReason.foreignLocked,
+      );
+    }
+
     final payload = await buildPayload();
     final archive = Archive()
       ..addFile(
@@ -393,8 +477,8 @@ class PortableBackupService {
   /// Refuses restore on a foreign-locked device (`deviceLocked == true` or a
   /// foreign `localDataOwnerUid`), and refuses silent merge onto an already
   /// signed-in device unless [allowSignedInRestore] is explicitly true.
-  /// Validates every SHA-256 checksum and JPEG SOI/EOI marker before mutating
-  /// any database row or photo file.
+  /// Validates every SHA-256 checksum, path segment, JSON field, and JPEG
+  /// marker before mutating any database row or existing photo file.
   Future<PortableBackupImportResult> importArchiveFromFile(
     File archiveFile, {
     required bool deviceLocked,
@@ -403,7 +487,7 @@ class PortableBackupService {
     String? localDataOwnerUid,
     bool allowSignedInRestore = false,
   }) async {
-    _guardRestorePolicy(
+    guardRestorePolicy(
       deviceLocked: deviceLocked,
       isSignedIn: isSignedIn,
       currentUid: currentUid,
@@ -414,6 +498,7 @@ class PortableBackupService {
     if (!await archiveFile.exists()) {
       throw const ArchiveIntegrityException(
         'Backup archive file does not exist.',
+        code: ArchiveIntegrityErrorCode.missingFile,
       );
     }
 
@@ -421,13 +506,16 @@ class PortableBackupService {
     try {
       decoded = ZipDecoder().decodeBytes(await archiveFile.readAsBytes());
     } catch (e) {
-      throw ArchiveIntegrityException('Could not open backup archive: $e');
+      throw ArchiveIntegrityException(
+        'Could not open backup archive: $e',
+        code: ArchiveIntegrityErrorCode.corruptArchive,
+      );
     }
 
     final filesByPath = <String, Uint8List>{};
     for (final entry in decoded.files) {
       if (!entry.isFile) continue;
-      final normalized = _validateArchivePath(entry.name);
+      final normalized = validateArchivePath(entry.name);
       filesByPath[normalized] = Uint8List.fromList(entry.content as List<int>);
     }
 
@@ -435,7 +523,8 @@ class PortableBackupService {
     final journalBytes = filesByPath[journalFileName];
     if (manifestBytes == null || journalBytes == null) {
       throw const ArchiveIntegrityException(
-        'Backup archive is missing manifest.json or journal_backup_v1.json.',
+        'Backup archive is missing required metadata.',
+        code: ArchiveIntegrityErrorCode.missingMetadata,
       );
     }
 
@@ -467,7 +556,7 @@ class PortableBackupService {
     String? localDataOwnerUid,
     bool allowSignedInRestore = false,
   }) async {
-    _guardRestorePolicy(
+    guardRestorePolicy(
       deviceLocked: deviceLocked,
       isSignedIn: isSignedIn,
       currentUid: currentUid,
@@ -481,60 +570,160 @@ class PortableBackupService {
       manifest = jsonDecode(utf8.decode(manifestBytes)) as Map<String, dynamic>;
       journal = jsonDecode(utf8.decode(journalBytes)) as Map<String, dynamic>;
     } catch (e) {
-      throw ArchiveIntegrityException('Backup metadata is unreadable: $e');
+      throw ArchiveIntegrityException(
+        'Backup metadata is unreadable: $e',
+        code: ArchiveIntegrityErrorCode.missingMetadata,
+      );
     }
 
     final version = manifest['schemaVersion'];
     if (version != schemaVersion) {
-      throw ArchiveIntegrityException('Unsupported backup version: $version');
+      throw ArchiveIntegrityException(
+        'Unsupported backup version: $version',
+        code: ArchiveIntegrityErrorCode.unsupportedVersion,
+      );
     }
 
     final manifestFiles = manifest['files'];
     if (manifestFiles is! Map<String, dynamic>) {
       throw const ArchiveIntegrityException(
         'Backup manifest has no file list.',
+        code: ArchiveIntegrityErrorCode.missingMetadata,
       );
     }
 
     final expectedJournalEntry = manifestFiles[journalFileName];
     if (expectedJournalEntry is! Map<String, dynamic>) {
       throw const ArchiveIntegrityException(
-        'Backup manifest is missing journal_backup_v1.json checksum.',
+        'Backup manifest is missing journal checksum.',
+        code: ArchiveIntegrityErrorCode.missingMetadata,
       );
     }
     final actualJournalSha = sha256.convert(journalBytes).toString();
     if (actualJournalSha != expectedJournalEntry['sha256']) {
       throw const ArchiveIntegrityException(
         'Backup journal checksum mismatch.',
+        code: ArchiveIntegrityErrorCode.checksumMismatch,
       );
     }
 
-    final photosList = (journal['photos'] as List<dynamic>? ?? const [])
-        .cast<Map<String, dynamic>>();
+    // Parse and validate every JSON section BEFORE touching disk or DB so a
+    // malformed field can never overwrite or delete pre-existing files.
+    final List<Map<String, dynamic>> clays;
+    final List<Map<String, dynamic>> glazes;
+    final List<Map<String, dynamic>> tags;
+    final List<Map<String, dynamic>> pieces;
+    final List<Map<String, dynamic>> photosList;
+    final List<Map<String, dynamic>> pieceGlazes;
+    final List<Map<String, dynamic>> pieceTags;
+    try {
+      clays = (journal['clays'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
+      glazes = (journal['glazes'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
+      tags = (journal['tags'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
+      pieces = (journal['pieces'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
+      photosList = (journal['photos'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
+      pieceGlazes = (journal['pieceGlazes'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
+      pieceTags = (journal['pieceTags'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>();
 
-    // Verify every referenced photo's path, checksum, and JPEG markers BEFORE
-    // mutating any local photo files or database rows.
+      for (final c in clays) {
+        c['id'] as String;
+        c['name'] as String;
+        DateTime.parse(c['createdAt'] as String);
+      }
+      for (final g in glazes) {
+        g['id'] as String;
+        g['name'] as String;
+        DateTime.parse(g['createdAt'] as String);
+      }
+      for (final t in tags) {
+        t['id'] as String;
+        t['name'] as String;
+        DateTime.parse(t['createdAt'] as String);
+      }
+      for (final piece in pieces) {
+        validateSafeSegment(piece['id'] as String);
+        DateTime.parse(piece['createdAt'] as String);
+        DateTime.parse(piece['updatedAt'] as String);
+        if (piece['displayDate'] != null) {
+          DateTime.parse(piece['displayDate'] as String);
+        }
+      }
+      for (final link in pieceGlazes) {
+        link['id'] as String;
+        link['pieceId'] as String;
+        link['glazeOptionId'] as String;
+      }
+      for (final link in pieceTags) {
+        link['id'] as String;
+        link['pieceId'] as String;
+        link['tagOptionId'] as String;
+      }
+    } on ArchiveIntegrityException {
+      rethrow;
+    } catch (e) {
+      throw ArchiveIntegrityException(
+        'Backup journal fields are invalid: $e',
+        code: ArchiveIntegrityErrorCode.corruptArchive,
+      );
+    }
+
+    // Verify every referenced photo's IDs, path, checksum, and JPEG markers
+    // BEFORE staging any files on disk.
     final verifiedPhotos =
         <
           ({
             Map<String, dynamic> json,
+            String photoId,
+            String pieceId,
             String archivePath,
             Uint8List plainBytes,
             String sha256Hex,
+            DateTime dateTaken,
+            DateTime createdAt,
           })
         >[];
 
     for (final photoJson in photosList) {
-      final archivePath = _validateArchivePath(
+      final String photoId;
+      final String pieceId;
+      final DateTime dateTaken;
+      final DateTime createdAt;
+      try {
+        photoId = validateSafeSegment(photoJson['id'] as String);
+        pieceId = validateSafeSegment(photoJson['pieceId'] as String);
+        dateTaken = DateTime.parse(photoJson['dateTaken'] as String);
+        createdAt = DateTime.parse(photoJson['createdAt'] as String);
+      } on ArchiveIntegrityException {
+        rethrow;
+      } catch (e) {
+        throw ArchiveIntegrityException(
+          'Invalid photo record in backup: $e',
+          code: ArchiveIntegrityErrorCode.corruptArchive,
+        );
+      }
+
+      final archivePath = validateArchivePath(
         photoJson['archivePath'] as String? ?? '',
       );
-      if (!archivePath.startsWith('photos/')) {
-        throw ArchiveIntegrityException('Invalid photo path: $archivePath');
+      final expectedRelPath = PhotoPaths.relativeMainPath(pieceId, photoId);
+      if (archivePath != expectedRelPath) {
+        throw const ArchiveIntegrityException(
+          'Photo path does not match piece and photo identifiers.',
+          code: ArchiveIntegrityErrorCode.unsafePath,
+        );
       }
       final plainBytes = photoBytesByPath[archivePath];
       if (plainBytes == null) {
         throw ArchiveIntegrityException(
           'Missing photo in backup: $archivePath',
+          code: ArchiveIntegrityErrorCode.missingFile,
         );
       }
       final manifestEntry = manifestFiles[archivePath];
@@ -544,20 +733,33 @@ class PortableBackupService {
               : null) ??
           (photoJson['sha256'] as String?);
       if (expectedSha == null || expectedSha.isEmpty) {
-        throw ArchiveIntegrityException('Missing checksum for $archivePath');
+        throw ArchiveIntegrityException(
+          'Missing checksum for $archivePath',
+          code: ArchiveIntegrityErrorCode.checksumMismatch,
+        );
       }
       final actualSha = sha256.convert(plainBytes).toString();
       if (actualSha != expectedSha) {
-        throw ArchiveIntegrityException('Checksum mismatch for $archivePath');
+        throw ArchiveIntegrityException(
+          'Checksum mismatch for $archivePath',
+          code: ArchiveIntegrityErrorCode.checksumMismatch,
+        );
       }
       if (!PhotoEncryptionService.isValidJpegBytes(plainBytes)) {
-        throw ArchiveIntegrityException('Corrupt JPEG data in $archivePath');
+        throw ArchiveIntegrityException(
+          'Corrupt JPEG data in $archivePath',
+          code: ArchiveIntegrityErrorCode.corruptPhoto,
+        );
       }
       verifiedPhotos.add((
         json: photoJson,
+        photoId: photoId,
+        pieceId: pieceId,
         archivePath: archivePath,
         plainBytes: plainBytes,
         sha256Hex: actualSha,
+        dateTaken: dateTaken,
+        createdAt: createdAt,
       ));
     }
 
@@ -565,93 +767,138 @@ class PortableBackupService {
     if (docsPath == null) {
       throw const ArchiveIntegrityException(
         'Local documents directory is unavailable.',
+        code: ArchiveIntegrityErrorCode.storageUnavailable,
       );
     }
 
-    // Write re-encrypted full-size JPEGs and regenerated encrypted thumbnails
-    // atomically via .tmp + rename before committing the DB transaction.
-    final writtenFiles = <File>[];
+    // Stage re-encrypted full-size JPEGs and thumbnails into `.restore_tmp`
+    // files without touching any pre-existing photo files until the database
+    // transaction commits cleanly.
+    final stagedMoves = <({File staged, File target})>[];
     final restoredPhotoPaths = <String, ({String main, String thumb})>{};
     try {
       for (final item in verifiedPhotos) {
-        final photoId = item.json['id'] as String;
-        final pieceId = item.json['pieceId'] as String;
-        final relMain = PhotoPaths.relativeMainPath(pieceId, photoId);
-        final relThumb = PhotoPaths.relativeThumbnailPath(pieceId, photoId);
+        final relMain = PhotoPaths.relativeMainPath(item.pieceId, item.photoId);
+        final relThumb = PhotoPaths.relativeThumbnailPath(
+          item.pieceId,
+          item.photoId,
+        );
 
         final mainFile = File(p.joinAll([docsPath, ...relMain.split('/')]));
         final thumbFile = File(p.joinAll([docsPath, ...relThumb.split('/')]));
         await mainFile.parent.create(recursive: true);
 
+        final stagedMain = File('${mainFile.path}.restore_tmp');
+        final stagedThumb = File('${thumbFile.path}.restore_tmp');
+
         final encryptedMain = _photoEncryption.encrypt(item.plainBytes);
-        await _writeAtomically(mainFile, encryptedMain);
-        writtenFiles.add(mainFile);
+        await stagedMain.writeAsBytes(encryptedMain, flush: true);
+        stagedMoves.add((staged: stagedMain, target: mainFile));
 
         final thumbPlain = await _generateThumbnail(item.plainBytes);
         final encryptedThumb = _photoEncryption.encrypt(thumbPlain);
-        await _writeAtomically(thumbFile, encryptedThumb);
-        writtenFiles.add(thumbFile);
+        await stagedThumb.writeAsBytes(encryptedThumb, flush: true);
+        stagedMoves.add((staged: stagedThumb, target: thumbFile));
 
-        restoredPhotoPaths[photoId] = (main: relMain, thumb: relThumb);
+        restoredPhotoPaths[item.photoId] = (main: relMain, thumb: relThumb);
       }
 
-      final clays = (journal['clays'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
-      final glazes = (journal['glazes'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
-      final tags = (journal['tags'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
-      final pieces = (journal['pieces'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
-      final pieceGlazes = (journal['pieceGlazes'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
-      final pieceTags = (journal['pieceTags'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
+      // Track ID remaps when a material name already exists locally under a
+      // different ID so UNIQUE(name) constraints never crash restore.
+      final clayIdsToSync = <String>{};
+      final glazeIdsToSync = <String>{};
+      final tagIdsToSync = <String>{};
+      final glazeIdRemap = <String, String>{};
+      final tagIdRemap = <String, String>{};
 
       await _db.transaction(() async {
+        final existingClays = await _db.materialsDao.getAllClays();
+        final existingClayByName = {
+          for (final c in existingClays) c.name.toLowerCase(): c,
+        };
         for (final c in clays) {
+          final id = c['id'] as String;
+          final name = c['name'] as String;
+          final collision = existingClayByName[name.toLowerCase()];
+          if (collision != null && collision.id != id) {
+            clayIdsToSync.add(collision.id);
+            continue;
+          }
           await _db
               .into(_db.clayOptions)
               .insertOnConflictUpdate(
                 ClayOptionsCompanion.insert(
-                  id: c['id'] as String,
-                  name: c['name'] as String,
+                  id: id,
+                  name: name,
                   sortOrder: Value((c['sortOrder'] as num?)?.toInt() ?? 0),
                   createdAt: DateTime.parse(c['createdAt'] as String),
                 ),
               );
+          clayIdsToSync.add(id);
         }
+
+        final existingGlazes = await _db.materialsDao.getAllGlazes();
+        final existingGlazeByName = {
+          for (final g in existingGlazes) g.name.toLowerCase(): g,
+        };
         for (final g in glazes) {
+          final id = g['id'] as String;
+          final name = g['name'] as String;
+          final collision = existingGlazeByName[name.toLowerCase()];
+          if (collision != null && collision.id != id) {
+            glazeIdRemap[id] = collision.id;
+            glazeIdsToSync.add(collision.id);
+            continue;
+          }
           await _db
               .into(_db.glazeOptions)
               .insertOnConflictUpdate(
                 GlazeOptionsCompanion.insert(
-                  id: g['id'] as String,
-                  name: g['name'] as String,
+                  id: id,
+                  name: name,
                   sortOrder: Value((g['sortOrder'] as num?)?.toInt() ?? 0),
                   createdAt: DateTime.parse(g['createdAt'] as String),
                 ),
               );
+          glazeIdRemap[id] = id;
+          glazeIdsToSync.add(id);
         }
+
+        final existingTags = await _db.materialsDao.getAllTags();
+        final existingTagByName = {
+          for (final t in existingTags) t.name.toLowerCase(): t,
+        };
         for (final t in tags) {
+          final id = t['id'] as String;
+          final name = t['name'] as String;
+          final collision = existingTagByName[name.toLowerCase()];
+          if (collision != null && collision.id != id) {
+            tagIdRemap[id] = collision.id;
+            tagIdsToSync.add(collision.id);
+            continue;
+          }
           await _db
               .into(_db.tagOptions)
               .insertOnConflictUpdate(
                 TagOptionsCompanion.insert(
-                  id: t['id'] as String,
-                  name: t['name'] as String,
+                  id: id,
+                  name: name,
                   color: Value(t['color'] as String?),
                   sortOrder: Value((t['sortOrder'] as num?)?.toInt() ?? 0),
                   createdAt: DateTime.parse(t['createdAt'] as String),
                 ),
               );
+          tagIdRemap[id] = id;
+          tagIdsToSync.add(id);
         }
+
         for (final piece in pieces) {
+          final pieceId = piece['id'] as String;
           await _db
               .into(_db.pieces)
               .insertOnConflictUpdate(
                 PiecesCompanion.insert(
-                  id: piece['id'] as String,
+                  id: pieceId,
                   title: Value(piece['title'] as String?),
                   stage: Value(piece['stage'] as String? ?? 'throwing'),
                   clayType: Value(piece['clayType'] as String?),
@@ -669,70 +916,82 @@ class PortableBackupService {
                   updatedAt: DateTime.parse(piece['updatedAt'] as String),
                 ),
               );
+          await _db.trashDao.restorePiece(pieceId);
         }
+
         for (final item in verifiedPhotos) {
           final photo = item.json;
-          final photoId = photo['id'] as String;
-          final paths = restoredPhotoPaths[photoId]!;
+          final paths = restoredPhotoPaths[item.photoId]!;
           await _db
               .into(_db.photos)
               .insertOnConflictUpdate(
                 PhotosCompanion.insert(
-                  id: photoId,
-                  pieceId: photo['pieceId'] as String,
+                  id: item.photoId,
+                  pieceId: item.pieceId,
                   localPath: paths.main,
                   thumbnailPath: Value(paths.thumb),
                   cloudUrl: const Value(null),
                   sortOrder: Value((photo['sortOrder'] as num?)?.toInt() ?? 0),
-                  dateTaken: DateTime.parse(photo['dateTaken'] as String),
-                  createdAt: DateTime.parse(photo['createdAt'] as String),
+                  dateTaken: item.dateTaken,
+                  createdAt: item.createdAt,
                 ),
               );
+          await _db.trashDao.restorePhoto(item.photoId);
           await _db.photoBackupDao.upsertState(
             PhotoBackupStatesCompanion.insert(
-              photoId: photoId,
+              photoId: item.photoId,
               contentSha256: Value(item.sha256Hex),
               state: const Value(PhotoBackupStatus.pending),
             ),
           );
         }
+
         for (final link in pieceGlazes) {
+          final rawGlazeId = link['glazeOptionId'] as String;
           await _db
               .into(_db.pieceGlazes)
               .insertOnConflictUpdate(
                 PieceGlazesCompanion.insert(
                   id: link['id'] as String,
                   pieceId: link['pieceId'] as String,
-                  glazeOptionId: link['glazeOptionId'] as String,
+                  glazeOptionId: glazeIdRemap[rawGlazeId] ?? rawGlazeId,
                   sortOrder: Value((link['sortOrder'] as num?)?.toInt() ?? 0),
                 ),
               );
         }
+
         for (final link in pieceTags) {
+          final rawTagId = link['tagOptionId'] as String;
           await _db
               .into(_db.pieceTags)
               .insertOnConflictUpdate(
                 PieceTagsCompanion.insert(
                   id: link['id'] as String,
                   pieceId: link['pieceId'] as String,
-                  tagOptionId: link['tagOptionId'] as String,
+                  tagOptionId: tagIdRemap[rawTagId] ?? rawTagId,
                 ),
               );
         }
       });
 
+      // Commit staged photo files atomically now that the DB transaction
+      // succeeded. Pre-existing files are only replaced here, never earlier.
+      for (final move in stagedMoves) {
+        await move.staged.rename(move.target.path);
+      }
+
       // If explicitly restored into a signed-in account, enqueue every
       // restored entity through SyncTrigger so cloud sync uploads it.
       final trigger = _syncTrigger;
       if (isSignedIn && trigger != null) {
-        for (final c in clays) {
-          await trigger.afterClayWrite(c['id'] as String);
+        for (final id in clayIdsToSync) {
+          await trigger.afterClayWrite(id);
         }
-        for (final g in glazes) {
-          await trigger.afterGlazeWrite(g['id'] as String);
+        for (final id in glazeIdsToSync) {
+          await trigger.afterGlazeWrite(id);
         }
-        for (final t in tags) {
-          await trigger.afterTagWrite(t['id'] as String);
+        for (final id in tagIdsToSync) {
+          await trigger.afterTagWrite(id);
         }
         for (final piece in pieces) {
           final id = piece['id'] as String;
@@ -741,10 +1000,7 @@ class PortableBackupService {
           await trigger.afterPieceTagsWrite(id);
         }
         for (final item in verifiedPhotos) {
-          await trigger.afterPhotoWrite(
-            item.json['id'] as String,
-            includeFile: true,
-          );
+          await trigger.afterPhotoWrite(item.photoId, includeFile: true);
         }
       }
 
@@ -756,46 +1012,15 @@ class PortableBackupService {
         tagCount: tags.length,
       );
     } catch (_) {
-      for (final file in writtenFiles) {
+      // Remove only our `.restore_tmp` staging files; never delete any
+      // pre-existing user photo files on disk.
+      for (final move in stagedMoves) {
         try {
-          if (await file.exists()) await file.delete();
+          if (await move.staged.exists()) await move.staged.delete();
         } catch (_) {}
       }
       rethrow;
     }
-  }
-
-  static void _guardRestorePolicy({
-    required bool deviceLocked,
-    required bool isSignedIn,
-    String? currentUid,
-    String? localDataOwnerUid,
-    required bool allowSignedInRestore,
-  }) {
-    final foreignOwner =
-        localDataOwnerUid != null &&
-        (currentUid == null || currentUid != localDataOwnerUid);
-    if (deviceLocked || foreignOwner) {
-      throw const ArchiveRestoreRefusedException(
-        ArchiveRestoreRefusedReason.foreignLocked,
-      );
-    }
-    if ((isSignedIn || localDataOwnerUid != null) && !allowSignedInRestore) {
-      throw const ArchiveRestoreRefusedException(
-        ArchiveRestoreRefusedReason.signedInRequiresConfirmation,
-      );
-    }
-  }
-
-  static String _validateArchivePath(String rawPath) {
-    final normalized = rawPath.replaceAll('\\', '/');
-    if (normalized.isEmpty ||
-        normalized.startsWith('/') ||
-        normalized.contains('..') ||
-        normalized.contains('\x00')) {
-      throw ArchiveIntegrityException('Unsafe path in backup: $rawPath');
-    }
-    return normalized;
   }
 
   Future<Uint8List> _generateThumbnail(Uint8List fullSizeJpeg) async {
@@ -814,11 +1039,5 @@ class PortableBackupService {
     // Fallback to the validated full-size JPEG if the native encoder is
     // unavailable (e.g. headless test runner) so thumbnails remain valid JPEGs.
     return fullSizeJpeg;
-  }
-
-  static Future<void> _writeAtomically(File target, Uint8List bytes) async {
-    final tmp = File('${target.path}.tmp');
-    await tmp.writeAsBytes(bytes, flush: true);
-    await tmp.rename(target.path);
   }
 }

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// Drive via UIDocumentPickerViewController) and the opt-in local-only iCloud
 /// Drive journal vault (`iCloud.com.albertxu.potterytracker`) coordinated with
 /// `NSFileCoordinator`.
-final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate {
+final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
   static let channelName = "com.albertxu.potterytracker/local_backup"
   static let containerIdentifier = "iCloud.com.albertxu.potterytracker"
   static let vaultFolderName = "PotterJournalVault"
@@ -119,11 +119,14 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
   // MARK: - Document Picker
 
   private func topViewController() -> UIViewController? {
-    let scenes = UIApplication.shared.connectedScenes
+    let activeScenes = UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
       .filter { $0.activationState == .foregroundActive }
-    let root = scenes.first?.windows.first(where: { $0.isKeyWindow })?.rootViewController
-    var current = root
+    let keyWindow = activeScenes
+      .flatMap { $0.windows }
+      .first(where: { $0.isKeyWindow })
+      ?? activeScenes.first?.windows.first
+    var current = keyWindow?.rootViewController
     while let presented = current?.presentedViewController {
       current = presented
     }
@@ -144,6 +147,7 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     isImportMode = false
     let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
     picker.delegate = self
+    picker.presentationController?.delegate = self
     presenter.present(picker, animated: true)
   }
 
@@ -160,6 +164,7 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     isImportMode = true
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.zip], asCopy: true)
     picker.delegate = self
+    picker.presentationController?.delegate = self
     picker.allowsMultipleSelection = false
     presenter.present(picker, animated: true)
   }
@@ -183,6 +188,7 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
         try FileManager.default.copyItem(at: url, to: destURL)
         callback?(destURL.path)
       } catch {
+        try? FileManager.default.removeItem(at: destURL)
         callback?(FlutterError(code: "io_error", message: error.localizedDescription, details: nil))
       }
     } else {
@@ -191,6 +197,12 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    let callback = pendingPickerResult
+    pendingPickerResult = nil
+    callback?(nil)
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
     let callback = pendingPickerResult
     pendingPickerResult = nil
     callback?(nil)
@@ -228,13 +240,38 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
 
   private func resolvedVaultURL(relativePath: String) throws -> URL {
     let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
-    if normalized.isEmpty || normalized.hasPrefix("/") || normalized.contains("..") {
+    if normalized.isEmpty ||
+       normalized.hasPrefix("/") ||
+       normalized.contains("..") ||
+       normalized.contains("\0") {
       throw NSError(domain: "LocalBackupPlugin", code: 1003, userInfo: [
         NSLocalizedDescriptionKey: "invalid_path"
       ])
     }
-    let root = try vaultRootURL()
-    return root.appendingPathComponent(normalized)
+    let root = try vaultRootURL().standardizedFileURL
+    let candidate = root.appendingPathComponent(normalized).standardizedFileURL
+    let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+    guard candidate.path.hasPrefix(rootPrefix) else {
+      throw NSError(domain: "LocalBackupPlugin", code: 1003, userInfo: [
+        NSLocalizedDescriptionKey: "invalid_path"
+      ])
+    }
+    return candidate
+  }
+
+  /// Returns the evicted iCloud placeholder URL (`.filename.icloud`) for a
+  /// target file URL.
+  private func evictedPlaceholderURL(for targetURL: URL) -> URL {
+    let dir = targetURL.deletingLastPathComponent()
+    let name = targetURL.lastPathComponent
+    return dir.appendingPathComponent(".\(name).icloud")
+  }
+
+  private func itemOrPlaceholderExists(at targetURL: URL) -> Bool {
+    if FileManager.default.fileExists(atPath: targetURL.path) {
+      return true
+    }
+    return FileManager.default.fileExists(atPath: evictedPlaceholderURL(for: targetURL).path)
   }
 
   private func writeVaultFile(relativePath: String, data: Data) throws {
@@ -254,17 +291,37 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     }
     if let err = coordinatorError { throw err }
     if let err = writeError { throw err }
+
+    // Inspect ubiquitous upload state rather than treating local APFS write as
+    // off-device protection. If iCloud reports a quota/upload error or has not
+    // yet uploaded the file, surface that state honestly so Dart does not mark
+    // the photo backed_up prematurely.
+    if let values = try? targetURL.resourceValues(forKeys: [
+      .ubiquitousItemUploadingErrorKey,
+      .ubiquitousItemIsUploadedKey,
+    ]) {
+      if let uploadError = values.ubiquitousItemUploadingError as NSError? {
+        throw uploadError
+      }
+      if values.ubiquitousItemIsUploaded == false {
+        throw NSError(domain: "LocalBackupPlugin", code: 1004, userInfo: [
+          NSLocalizedDescriptionKey: "offline_waiting"
+        ])
+      }
+    }
   }
 
   private func readVaultFile(relativePath: String) throws -> Data? {
     let targetURL = try resolvedVaultURL(relativePath: relativePath)
-    if !FileManager.default.fileExists(atPath: targetURL.path) {
-      // Trigger download if the file is an evicted ubiquitous placeholder.
-      try? FileManager.default.startDownloadingUbiquitousItem(at: targetURL)
-      if !FileManager.default.fileExists(atPath: targetURL.path) {
-        return nil
-      }
+    let placeholderURL = evictedPlaceholderURL(for: targetURL)
+    if !FileManager.default.fileExists(atPath: targetURL.path) &&
+       !FileManager.default.fileExists(atPath: placeholderURL.path) {
+      return nil
     }
+
+    // Request download for evicted ubiquitous placeholders; NSFileCoordinator
+    // then blocks until iCloud materializes the file before reading.
+    try? FileManager.default.startDownloadingUbiquitousItem(at: targetURL)
 
     var coordinatorError: NSError?
     var readError: Error?
@@ -277,48 +334,83 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
         readError = error
       }
     }
-    if let err = coordinatorError { throw err }
-    if let err = readError { throw err }
+    if let err = coordinatorError {
+      if err.domain == NSCocoaErrorDomain &&
+         (err.code == NSFileReadNoSuchFileError || err.code == NSFileNoSuchFileError) {
+        return nil
+      }
+      throw err
+    }
+    if let err = readError as NSError? {
+      if err.domain == NSCocoaErrorDomain &&
+         (err.code == NSFileReadNoSuchFileError || err.code == NSFileNoSuchFileError) {
+        return nil
+      }
+      throw err
+    }
     return resultData
   }
 
   private func listVaultFiles() throws -> [String] {
-    let root = try vaultRootURL()
+    let root = try vaultRootURL().standardizedFileURL
     guard FileManager.default.fileExists(atPath: root.path) else {
       return []
     }
     var coordinatorError: NSError?
-    var entries: [String] = []
+    var entries = Set<String>()
     let coordinator = NSFileCoordinator(filePresenter: nil)
     coordinator.coordinate(readingItemAt: root, options: [], error: &coordinatorError) { url in
+      let stdRoot = url.standardizedFileURL
+      let prefix = stdRoot.path.hasSuffix("/") ? stdRoot.path : stdRoot.path + "/"
       let enumerator = FileManager.default.enumerator(
-        at: url,
+        at: stdRoot,
         includingPropertiesForKeys: [.isRegularFileKey],
-        options: [.skipsHiddenFiles]
+        options: []
       )
       while let fileURL = enumerator?.nextObject() as? URL {
         let isFile = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
-        if isFile {
-          let rel = fileURL.path.replacingOccurrences(of: url.path + "/", with: "")
-          entries.append(rel)
+        guard isFile else { continue }
+        let name = fileURL.lastPathComponent
+        if name == ".DS_Store" || name.hasSuffix(".tmp") {
+          continue
         }
+        let stdPath = fileURL.standardizedFileURL.path
+        guard stdPath.hasPrefix(prefix) else { continue }
+        var rel = String(stdPath.dropFirst(prefix.count))
+        // Unwrap evicted `.filename.icloud` placeholders back to `filename`.
+        if name.hasPrefix(".") && name.hasSuffix(".icloud") && name.count > 8 {
+          let unwrappedName = String(name.dropFirst(1).dropLast(7))
+          let parentRel = (rel as NSString).deletingLastPathComponent
+          rel = parentRel.isEmpty ? unwrappedName : "\(parentRel)/\(unwrappedName)"
+        } else if name.hasPrefix(".") {
+          continue
+        }
+        entries.insert(rel)
       }
     }
     if let err = coordinatorError { throw err }
-    return entries
+    return Array(entries).sorted()
   }
 
   private func deleteVaultFile(relativePath: String) throws {
     let targetURL = try resolvedVaultURL(relativePath: relativePath)
-    guard FileManager.default.fileExists(atPath: targetURL.path) else { return }
+    guard itemOrPlaceholderExists(at: targetURL) else { return }
     var coordinatorError: NSError?
     var deleteError: Error?
     let coordinator = NSFileCoordinator(filePresenter: nil)
     coordinator.coordinate(writingItemAt: targetURL, options: .forDeleting, error: &coordinatorError) { url in
       do {
         try FileManager.default.removeItem(at: url)
-      } catch {
-        deleteError = error
+      } catch let err as NSError {
+        if err.domain == NSCocoaErrorDomain &&
+           (err.code == NSFileNoSuchFileError || err.code == NSFileReadNoSuchFileError) {
+          let placeholder = self.evictedPlaceholderURL(for: url)
+          if FileManager.default.fileExists(atPath: placeholder.path) {
+            try? FileManager.default.removeItem(at: placeholder)
+          }
+        } else {
+          deleteError = err
+        }
       }
     }
     if let err = coordinatorError { throw err }
@@ -327,15 +419,19 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
 
   private func deleteVaultAll() throws {
     let root = try vaultRootURL()
-    guard FileManager.default.fileExists(atPath: root.path) else { return }
+    guard itemOrPlaceholderExists(at: root) else { return }
     var coordinatorError: NSError?
     var deleteError: Error?
     let coordinator = NSFileCoordinator(filePresenter: nil)
     coordinator.coordinate(writingItemAt: root, options: .forDeleting, error: &coordinatorError) { url in
       do {
         try FileManager.default.removeItem(at: url)
-      } catch {
-        deleteError = error
+      } catch let err as NSError {
+        if err.domain == NSCocoaErrorDomain &&
+           (err.code == NSFileNoSuchFileError || err.code == NSFileReadNoSuchFileError) {
+          return
+        }
+        deleteError = err
       }
     }
     if let err = coordinatorError { throw err }
@@ -349,6 +445,9 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
       }
       if error.code == 1002 {
         return FlutterError(code: "no_container", message: "iCloud container unavailable", details: nil)
+      }
+      if error.code == 1004 {
+        return FlutterError(code: "offline_waiting", message: "Waiting for iCloud Drive upload", details: nil)
       }
     }
     if error.domain == NSCocoaErrorDomain {

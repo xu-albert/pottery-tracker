@@ -3,21 +3,36 @@ package com.potterytracker.pottery_tracker
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
   companion object {
     private const val CHANNEL = "com.albertxu.potterytracker/local_backup"
     private const val REQ_EXPORT_ARCHIVE = 9201
     private const val REQ_IMPORT_ARCHIVE = 9202
+    private val ZIP_MIME_TYPES = arrayOf(
+      "application/zip",
+      "application/x-zip-compressed",
+      "application/octet-stream",
+    )
   }
 
+  private val ioExecutor = Executors.newSingleThreadExecutor()
+  private val mainHandler = Handler(Looper.getMainLooper())
   private var pendingResult: MethodChannel.Result? = null
   private var pendingExportSourcePath: String? = null
+
+  override fun onDestroy() {
+    ioExecutor.shutdownNow()
+    super.onDestroy()
+  }
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
@@ -43,7 +58,13 @@ class MainActivity : FlutterActivity() {
               type = "application/zip"
               putExtra(Intent.EXTRA_TITLE, suggestedName)
             }
-            startActivityForResult(intent, REQ_EXPORT_ARCHIVE)
+            try {
+              startActivityForResult(intent, REQ_EXPORT_ARCHIVE)
+            } catch (e: Exception) {
+              pendingResult = null
+              pendingExportSourcePath = null
+              result.error("picker_unavailable", e.message, null)
+            }
           }
 
           "pickArchiveToImport" -> {
@@ -54,9 +75,15 @@ class MainActivity : FlutterActivity() {
             pendingResult = result
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
               addCategory(Intent.CATEGORY_OPENABLE)
-              type = "application/zip"
+              type = "*/*"
+              putExtra(Intent.EXTRA_MIME_TYPES, ZIP_MIME_TYPES)
             }
-            startActivityForResult(intent, REQ_IMPORT_ARCHIVE)
+            try {
+              startActivityForResult(intent, REQ_IMPORT_ARCHIVE)
+            } catch (e: Exception) {
+              pendingResult = null
+              result.error("picker_unavailable", e.message, null)
+            }
           }
 
           "isICloudAvailable" -> {
@@ -91,22 +118,29 @@ class MainActivity : FlutterActivity() {
       return
     }
     val uri: Uri = data.data!!
-    try {
+    ioExecutor.execute {
       if (requestCode == REQ_EXPORT_ARCHIVE) {
-        val src = File(sourcePath ?: "")
-        contentResolver.openOutputStream(uri)?.use { out ->
-          src.inputStream().use { input -> input.copyTo(out) }
-        } ?: throw IllegalStateException("Unable to open output stream")
-        callback.success(uri.lastPathSegment ?: "backup.zip")
+        try {
+          val src = File(sourcePath ?: "")
+          contentResolver.openOutputStream(uri)?.use { out ->
+            src.inputStream().use { input -> input.copyTo(out) }
+          } ?: throw IllegalStateException("Unable to open output stream")
+          mainHandler.post { callback.success(uri.lastPathSegment ?: "backup.zip") }
+        } catch (e: Exception) {
+          mainHandler.post { callback.error("io_error", e.message, null) }
+        }
       } else {
         val dest = File(cacheDir, "import-${UUID.randomUUID()}.zip")
-        contentResolver.openInputStream(uri)?.use { input ->
-          dest.outputStream().use { out -> input.copyTo(out) }
-        } ?: throw IllegalStateException("Unable to open input stream")
-        callback.success(dest.absolutePath)
+        try {
+          contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+          } ?: throw IllegalStateException("Unable to open input stream")
+          mainHandler.post { callback.success(dest.absolutePath) }
+        } catch (e: Exception) {
+          if (dest.exists()) dest.delete()
+          mainHandler.post { callback.error("io_error", e.message, null) }
+        }
       }
-    } catch (e: Exception) {
-      callback.error("io_error", e.message, null)
     }
   }
 }

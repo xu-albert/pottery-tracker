@@ -126,7 +126,7 @@ for one file; `flutter test --plain-name "some test name"` for one case.
 | File | Subject |
 |---|---|
 | `test/app_orphan_sweep_test.dart` | `PotteryTrackerApp` app-resume retry of pending orphan photo cleanup after a failed `PieceWriter.deletePhoto` (preserving active photos) and skip guards while locked, wiping, paused, or deferred for cloud re-pull |
-| `test/features/album/album_screen_test.dart` | Loading/empty/error/data states plus compact backup status banners (silent sign-out, failed uploads Retry, dismissible persisted local-only setup) |
+| `test/features/album/album_screen_test.dart` | Loading/empty/error/data states plus compact backup status banners (silent sign-out, failed uploads Retry, dismissible persisted local-only setup suppressed when declined, and local-only iCloud Drive offline-waiting, failed, and unrecoverable banners) |
 | `test/features/album/widgets/album_grid_test.dart` | Active list + swipe-archive + undo; archive grid |
 | `test/features/album/widgets/archive_thumbnail_test.dart` | Title overlay rendering |
 | `test/features/album/widgets/empty_state_test.dart` | Illustration + message |

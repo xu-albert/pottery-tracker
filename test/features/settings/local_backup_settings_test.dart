@@ -13,7 +13,7 @@ import 'package:pottery_tracker/providers/local_backup_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/providers/transfer_provider.dart';
 import 'package:pottery_tracker/services/icloud_vault_service.dart';
-import 'package:pottery_tracker/services/local_backup_channel.dart';
+import 'package:pottery_tracker/services/portable_backup_service.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,6 +50,8 @@ class _FixedLocalBackupNotifier extends LocalBackupNotifier {
   }
 
   bool declinedCalled = false;
+  bool exportCalled = false;
+  PortableBackupExportResult? stubExportResult;
 
   @override
   Future<void> refreshFromPrefs() async {}
@@ -59,39 +61,12 @@ class _FixedLocalBackupNotifier extends LocalBackupNotifier {
     declinedCalled = true;
     state = state.copyWith(choice: LocalBackupChoice.declined, loaded: true);
   }
-}
-
-class _NoopLocalBackupPlatform implements LocalBackupPlatform {
-  @override
-  Future<void> deleteICloudVaultAll() async {}
 
   @override
-  Future<void> deleteICloudVaultFile(String relativePath) async {}
-
-  @override
-  Future<String?> exportArchiveToPicker({
-    required String tempZipPath,
-    required String suggestedFileName,
-  }) async => null;
-
-  @override
-  Future<ICloudAvailability> isICloudAvailable() async =>
-      const ICloudAvailability(available: true);
-
-  @override
-  Future<List<String>> listICloudVaultFiles() async => const [];
-
-  @override
-  Future<String?> pickArchiveToImport() async => null;
-
-  @override
-  Future<Uint8List?> readICloudVaultFile(String relativePath) async => null;
-
-  @override
-  Future<void> writeICloudVaultFile(
-    String relativePath,
-    Uint8List bytes,
-  ) async {}
+  Future<PortableBackupExportResult?> exportPortableArchive() async {
+    exportCalled = true;
+    return stubExportResult;
+  }
 }
 
 void main() {
@@ -128,9 +103,6 @@ void main() {
 
       await tester.pumpWidget(
         wrap(const Scaffold(body: LocalBackupConsentSheet()), [
-          localBackupPlatformProvider.overrideWithValue(
-            _NoopLocalBackupPlatform(),
-          ),
           localBackupStateProvider.overrideWith((ref) {
             notifier = _FixedLocalBackupNotifier(
               ref,
@@ -143,6 +115,11 @@ void main() {
 
       expect(find.text('Back up your pottery journal'), findsOneWidget);
       expect(find.text('Turn on iCloud Drive backup'), findsOneWidget);
+      expect(
+        find.textContaining('protected by your Apple iCloud account'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('iOS Transfer Passphrase'), findsOneWidget);
       expect(
         find.textContaining('wait for a connection and are not yet protected'),
         findsOneWidget,
@@ -221,11 +198,16 @@ void main() {
       await tester.scrollUntilVisible(find.text('Not backed up'), 200);
       expect(find.text('Not backed up'), findsOneWidget);
       expect(find.textContaining('Kept on this phone only'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('Export backup archive'), 200);
+      await tester.scrollUntilVisible(
+        find.text('Export backup archive'),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Export backup archive'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Restore from backup archive'),
-        200,
+        100,
+        scrollable: find.byType(Scrollable).first,
       );
       expect(find.text('Restore from backup archive'), findsOneWidget);
       debugDefaultTargetPlatformOverride = null;
@@ -289,6 +271,73 @@ void main() {
         200,
       );
       expect(find.text('Restore from iCloud Drive'), findsOneWidget);
+
+      // Turn Off opens confirmation dialog and disables iCloud Drive backup.
+      await tester.ensureVisible(find.text('Turn Off'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Turn Off'));
+      await tester.pumpAndSettle();
+      expect(find.text('Turn off iCloud Drive backup?'), findsOneWidget);
+      await tester.tap(find.text('Turn Off').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Not backed up'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'SettingsScreen shows unencrypted export confirmation dialog and reports skipped unreadable photos',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      late _FixedLocalBackupNotifier notifier;
+
+      await tester.pumpWidget(
+        wrap(const SettingsScreen(), [
+          authProvider.overrideWith(
+            (ref) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.authenticated, uid: null),
+            ),
+          ),
+          transferKeyBackupProvider.overrideWithValue(
+            TransferKeyBackup(documentsDir: tempDir),
+          ),
+          trashedItemCountProvider.overrideWith((ref) => Stream.value(0)),
+          accountDeletionOwedForSessionProvider.overrideWithValue(false),
+          localPhotoBackupSummaryProvider.overrideWith(
+            (ref) =>
+                Stream.value(const LocalPhotoBackupSummary(totalPhotos: 3)),
+          ),
+          localBackupStateProvider.overrideWith((ref) {
+            notifier =
+                _FixedLocalBackupNotifier(
+                    ref,
+                    const LocalBackupState(loaded: true),
+                  )
+                  ..stubExportResult = PortableBackupExportResult(
+                    archiveFile: File('${tempDir.path}/out.zip'),
+                    pieceCount: 1,
+                    photoCount: 2,
+                    skippedUnreadablePhotos: 1,
+                    exportedAt: DateTime.utc(2026, 6, 15),
+                  );
+            return notifier;
+          }),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(find.text('Export backup archive'), 200);
+      await tester.tap(find.text('Export backup archive'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Export unencrypted backup?'), findsOneWidget);
+      expect(notifier.exportCalled, isFalse);
+
+      await tester.tap(find.text('Export Archive'));
+      await tester.pumpAndSettle();
+
+      expect(notifier.exportCalled, isTrue);
+      expect(find.textContaining('1 unreadable skipped'), findsOneWidget);
       debugDefaultTargetPlatformOverride = null;
     },
   );
@@ -379,8 +428,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.scrollUntilVisible(find.text('Export backup archive'), 200);
+      await tester.scrollUntilVisible(
+        find.text('Export backup archive'),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Export backup archive'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Restore from backup archive'),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Restore from backup archive'), findsOneWidget);
       expect(find.text('iCloud Drive backup'), findsNothing);
       expect(find.text('Restore from iCloud Drive'), findsNothing);

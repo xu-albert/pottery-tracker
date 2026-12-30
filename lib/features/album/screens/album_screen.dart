@@ -103,6 +103,17 @@ class AlbumScreen extends ConsumerWidget {
           const LocalPhotoBackupSummary();
 
       if (localBackup.choice == LocalBackupChoice.icloudVault) {
+        if (localSummary.unrecoverableCount > 0) {
+          return _CompactStatusBanner(
+            icon: Icons.warning_amber_rounded,
+            message: l10n.bannerUnrecoverableMessage(
+              localSummary.unrecoverableCount,
+            ),
+            tone: _BannerTone.warning,
+            actionLabel: l10n.bannerDetailsAction,
+            onAction: () => GoRouter.maybeOf(context)?.go('/settings'),
+          );
+        }
         if (localBackup.isOfflineWaiting && !localSummary.allBackedUp) {
           return _CompactStatusBanner(
             icon: Icons.cloud_queue,
@@ -112,7 +123,20 @@ class AlbumScreen extends ConsumerWidget {
             onAction: () => GoRouter.maybeOf(context)?.go('/settings'),
           );
         }
-        if (localBackup.lastErrorCode != null || localSummary.failedCount > 0) {
+        if (localSummary.failedCount > 0) {
+          return _CompactStatusBanner(
+            icon: Icons.cloud_off,
+            message: l10n.bannerFailedUploadsMessage(localSummary.failedCount),
+            tone: _BannerTone.warning,
+            actionLabel: l10n.bannerRetryAction,
+            onAction: localBackup.isSyncingVault
+                ? null
+                : () => ref
+                      .read(localBackupStateProvider.notifier)
+                      .syncICloudVaultNow(),
+          );
+        }
+        if (localBackup.lastErrorCode != null) {
           return _CompactStatusBanner(
             icon: Icons.cloud_off,
             message: l10n.bannerICloudErrorMessage,
@@ -125,6 +149,10 @@ class AlbumScreen extends ConsumerWidget {
                       .syncICloudVaultNow(),
           );
         }
+        return null;
+      }
+
+      if (localBackup.choice == LocalBackupChoice.declined) {
         return null;
       }
 

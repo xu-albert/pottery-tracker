@@ -9,9 +9,11 @@ import '../../../l10n/app_localizations.dart';
 import '../../../core/constants/app_sizes.dart';
 import '../../../providers/analytics_provider.dart';
 import '../../../providers/auth_provider.dart';
+import '../../../providers/local_backup_provider.dart';
 import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
 import '../../../providers/sync_provider.dart';
+import '../../../services/icloud_vault_service.dart';
 import '../../../widgets/app_snackbar.dart';
 import '../../../widgets/encrypted_file_image.dart';
 import 'photo_fullscreen.dart';
@@ -38,6 +40,13 @@ class PhotoGallery extends ConsumerWidget {
     final photoPaths = ref.watch(photoPathsProvider);
     final photoEncryption = ref.watch(photoEncryptionProvider);
     final isSignedIn = ref.watch(authProvider.select((a) => a.isSignedIn));
+    final isICloudVault =
+        !isSignedIn &&
+        ref.watch(
+          localBackupStateProvider.select(
+            (s) => s.choice == LocalBackupChoice.icloudVault,
+          ),
+        );
     final backupStates =
         ref.watch(photoBackupStatesMapProvider).valueOrNull ??
         const <String, PhotoBackupState>{};
@@ -106,10 +115,11 @@ class PhotoGallery extends ConsumerWidget {
                     fallbackBuilder: () =>
                         const Center(child: Icon(Icons.broken_image, size: 32)),
                   ),
-                  if (isSignedIn && l10n != null)
+                  if ((isSignedIn || isICloudVault) && l10n != null)
                     _PhotoBackupBadge(
                       photo: photo,
                       backupState: backupStates[photo.id],
+                      isLocalVault: isICloudVault,
                       l10n: l10n,
                     ),
                   Positioned(
@@ -254,22 +264,32 @@ class _PhotoBackupBadge extends StatelessWidget {
   const _PhotoBackupBadge({
     required this.photo,
     required this.backupState,
+    required this.isLocalVault,
     required this.l10n,
   });
 
   final Photo photo;
   final PhotoBackupState? backupState;
+  final bool isLocalVault;
   final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
-    final state = backupState?.state;
-    if (state == PhotoBackupStatus.backedUp &&
-        (photo.cloudUrl?.isNotEmpty ?? false)) {
-      return const SizedBox.shrink();
-    }
-    if (state == null && (photo.cloudUrl?.isNotEmpty ?? false)) {
-      return const SizedBox.shrink();
+    final String? state;
+    if (isLocalVault) {
+      state = backupState?.localBackupState;
+      if (state == PhotoBackupStatus.backedUp) {
+        return const SizedBox.shrink();
+      }
+    } else {
+      state = backupState?.state;
+      if (state == PhotoBackupStatus.backedUp &&
+          (photo.cloudUrl?.isNotEmpty ?? false)) {
+        return const SizedBox.shrink();
+      }
+      if (state == null && (photo.cloudUrl?.isNotEmpty ?? false)) {
+        return const SizedBox.shrink();
+      }
     }
 
     final IconData icon;

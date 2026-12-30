@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/daos/photo_backup_dao.dart';
 import '../database/database.dart';
+import '../services/icloud_vault_service.dart';
 import '../services/material_writer.dart';
 import '../services/orphan_photo_sweeper.dart';
 import '../services/photo_health_service.dart';
@@ -1476,6 +1477,11 @@ class SyncNotifier extends StateNotifier<SyncState> {
       // device now and there is nothing left here to be refused over.
       _publishLocalDataOwner(null);
       _publishDeviceContested(false);
+      try {
+        unawaited(
+          _ref.read(localBackupStateProvider.notifier).refreshFromPrefs(),
+        );
+      } catch (_) {}
       if (!staleSync) await prefs.remove(pendingWipeKey);
       await _publishOwedWipe();
     });
@@ -1743,12 +1749,37 @@ class SyncNotifier extends StateNotifier<SyncState> {
       return await _orphanSweeper.pauseDuring(() async {
         final auth = _ref.read(authProvider);
 
-        // Delete cloud data and account only if signed in. For local-only
-        // users, immediately purge any opted-in iCloud Drive vault copy too.
-        if (!auth.isSignedIn) {
-          try {
-            await _ref.read(icloudVaultServiceProvider).deleteAllVaultData();
-          } catch (_) {}
+        // Delete cloud data and account only if signed in. For genuine
+        // local-only users who opted into iCloud Drive vault, immediately
+        // purge the vault copy too (refusing if vault deletion fails so we
+        // never silently claim all backups were removed).
+        final localOwner = _ref.read(localDataOwnerProvider);
+        if (!auth.isSignedIn && localOwner == null) {
+          final prefs = await SharedPreferences.getInstance();
+          final choice = LocalBackupChoice.fromStorage(
+            prefs.getString(ICloudVaultService.localBackupChoiceKey),
+          );
+          if (choice == LocalBackupChoice.icloudVault) {
+            try {
+              await _ref.read(icloudVaultServiceProvider).deleteAllVaultData();
+            } catch (e, st) {
+              debugPrint(
+                'SyncNotifier: iCloud Drive vault deletion failed: $e',
+              );
+              unawaited(
+                _telemetry.recordNonFatal(
+                  e,
+                  st,
+                  context: 'sync.delete_icloud_vault',
+                ),
+              );
+              state = state.copyWith(
+                status: SyncStatus.error,
+                errorMessage: e.toString(),
+              );
+              return DeleteAllDataResult.failed;
+            }
+          }
         }
         if (auth.isSignedIn && auth.uid != null) {
           // Nothing past this may run unless the whole cloud tree is gone: the

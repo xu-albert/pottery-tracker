@@ -32,8 +32,10 @@ class PieceWriter {
   final InFlightPhotoTracker? _inFlight;
   final void Function()? _onCleanupFailed;
   final void Function()? _onLocalLibraryChanged;
-  final Future<void> Function(String pieceId, String photoId)?
-  _onPermanentPhotoDeleted;
+  final Future<void> Function(
+    List<({String pieceId, String photoId})> deletedPhotos,
+  )?
+  _onPermanentPhotosDeleted;
   final TelemetryService _telemetry;
 
   PieceWriter({
@@ -47,8 +49,10 @@ class PieceWriter {
     InFlightPhotoTracker? inFlightTracker,
     void Function()? onCleanupFailed,
     void Function()? onLocalLibraryChanged,
-    Future<void> Function(String pieceId, String photoId)?
-    onPermanentPhotoDeleted,
+    Future<void> Function(
+      List<({String pieceId, String photoId})> deletedPhotos,
+    )?
+    onPermanentPhotosDeleted,
     TelemetryService? telemetry,
   }) : _pieces = piecesDao,
        _photos = photosDao,
@@ -60,7 +64,7 @@ class PieceWriter {
        _inFlight = inFlightTracker,
        _onCleanupFailed = onCleanupFailed,
        _onLocalLibraryChanged = onLocalLibraryChanged,
-       _onPermanentPhotoDeleted = onPermanentPhotoDeleted,
+       _onPermanentPhotosDeleted = onPermanentPhotosDeleted,
        _telemetry = telemetry ?? TelemetryService();
 
   /// Creates a piece from its first batch of processed photos and returns
@@ -162,6 +166,7 @@ class PieceWriter {
       ),
     );
     await _sync.afterPieceWrite(pieceId);
+    _onLocalLibraryChanged?.call();
   }
 
   /// Deletes one photo. When [TrashDao] is configured, moves it to Recently
@@ -185,6 +190,7 @@ class PieceWriter {
           remaining.isNotEmpty ? remaining.first.id : null,
         );
       }
+      _onLocalLibraryChanged?.call();
       return;
     }
 
@@ -210,8 +216,8 @@ class PieceWriter {
     // must not stop the cloud copy from being deleted too.
     await _sync.afterPhotoDeletion(photoId, pieceId: pieceId);
     await _cleanUp(() => _images.deletePhotoFiles(pieceId, photoId));
-    if (_onPermanentPhotoDeleted != null) {
-      await _onPermanentPhotoDeleted(pieceId, photoId);
+    if (_onPermanentPhotosDeleted != null) {
+      await _onPermanentPhotosDeleted([(pieceId: pieceId, photoId: photoId)]);
     }
 
     if (coverPhotoId == photoId) {
@@ -240,6 +246,7 @@ class PieceWriter {
     if (piece.coverPhotoId == null) {
       await setCoverPhoto(photo.pieceId, photoId);
     }
+    _onLocalLibraryChanged?.call();
   }
 
   /// Stores [orderedIds] as the new display order, first photo on top.
@@ -252,6 +259,7 @@ class PieceWriter {
     for (final update in updates) {
       await _sync.afterPhotoWrite(update.id);
     }
+    _onLocalLibraryChanged?.call();
   }
 
   /// Deletes a piece. When [TrashDao] is configured, moves the piece and its
@@ -285,6 +293,7 @@ class PieceWriter {
       for (final photoId in newlyTrashedPhotoIds) {
         await _sync.afterPhotoWrite(photoId);
       }
+      _onLocalLibraryChanged?.call();
       return;
     }
 
@@ -321,6 +330,7 @@ class PieceWriter {
     for (final photoId in restoredPhotoIds) {
       await _sync.afterPhotoWrite(photoId);
     }
+    _onLocalLibraryChanged?.call();
   }
 
   /// Permanently deletes a piece, all of its photo rows, backup/trash rows,
@@ -340,10 +350,10 @@ class PieceWriter {
     // Queued before the files go, as in [permanentlyDeletePhoto].
     await _sync.afterPieceDeletion(pieceId, photoIds);
     await _cleanUp(() => _images.deletePhotos(pieceId));
-    if (_onPermanentPhotoDeleted != null) {
-      for (final photoId in photoIds) {
-        await _onPermanentPhotoDeleted(pieceId, photoId);
-      }
+    if (_onPermanentPhotosDeleted != null) {
+      await _onPermanentPhotosDeleted([
+        for (final photoId in photoIds) (pieceId: pieceId, photoId: photoId),
+      ]);
     }
   }
 
@@ -418,6 +428,7 @@ class PieceWriter {
       ),
     );
     await _sync.afterPieceWrite(pieceId);
+    _onLocalLibraryChanged?.call();
   }
 
   /// Writes only the fields given. Empty strings are stored as null;
@@ -445,6 +456,7 @@ class PieceWriter {
       ),
     );
     await _sync.afterPieceWrite(pieceId);
+    _onLocalLibraryChanged?.call();
   }
 
   Future<void> setDisplayDate(String pieceId, DateTime date) async {
@@ -456,6 +468,7 @@ class PieceWriter {
       ),
     );
     await _sync.afterPieceWrite(pieceId);
+    _onLocalLibraryChanged?.call();
   }
 
   Future<void> setPhotoDate(String photoId, DateTime date) async {
@@ -463,6 +476,7 @@ class PieceWriter {
       PhotosCompanion(id: Value(photoId), dateTaken: Value(date)),
     );
     await _sync.afterPhotoWrite(photoId);
+    _onLocalLibraryChanged?.call();
   }
 
   static Value<String?> _textOrAbsent(String? text) =>

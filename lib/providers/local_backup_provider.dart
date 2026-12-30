@@ -47,7 +47,8 @@ final icloudVaultServiceProvider = Provider<ICloudVaultService>((ref) {
 });
 
 /// Aggregate local-only iCloud vault photo backup summary derived from
-/// `photo_backup_states.localBackupState`.
+/// `photo_backup_states.localBackupState`, excluding both `photoTrash` and
+/// photos belonging to trashed pieces (`pieceTrash`).
 class LocalPhotoBackupSummary {
   const LocalPhotoBackupSummary({
     this.totalPhotos = 0,
@@ -73,6 +74,19 @@ class LocalPhotoBackupSummary {
           unrecoverableCount == 0);
 }
 
+final trashedPieceIdsProvider = StreamProvider<Set<String>>((ref) {
+  AppDatabase db;
+  try {
+    db = ref.watch(databaseProvider);
+  } catch (_) {
+    return Stream.value(const <String>{});
+  }
+  return db
+      .select(db.pieceTrash)
+      .watch()
+      .map((rows) => {for (final r in rows) r.pieceId});
+});
+
 final localPhotoBackupSummaryProvider = StreamProvider<LocalPhotoBackupSummary>(
   (ref) {
     AppDatabase db;
@@ -84,13 +98,17 @@ final localPhotoBackupSummaryProvider = StreamProvider<LocalPhotoBackupSummary>(
     final states =
         ref.watch(photoBackupStatesMapProvider).valueOrNull ??
         const <String, PhotoBackupState>{};
-    final trashedIds =
+    final trashedPhotoIds =
         ref.watch(trashedPhotoIdsProvider).valueOrNull ?? const <String>{};
+    final trashedPieceIds =
+        ref.watch(trashedPieceIdsProvider).valueOrNull ?? const <String>{};
 
     return db.select(db.photos).watch().map((allPhotos) {
       final activePhotos = [
         for (final photo in allPhotos)
-          if (!trashedIds.contains(photo.id)) photo,
+          if (!trashedPhotoIds.contains(photo.id) &&
+              !trashedPieceIds.contains(photo.pieceId))
+            photo,
       ];
       var backedUp = 0;
       var pending = 0;
@@ -157,6 +175,7 @@ class LocalBackupState {
     bool? isExportingArchive,
     bool? isRestoringArchive,
     DateTime? lastSyncedAt,
+    bool clearLastSyncedAt = false,
     String? lastErrorCode,
     bool clearError = false,
     bool? loaded,
@@ -166,7 +185,9 @@ class LocalBackupState {
       isSyncingVault: isSyncingVault ?? this.isSyncingVault,
       isExportingArchive: isExportingArchive ?? this.isExportingArchive,
       isRestoringArchive: isRestoringArchive ?? this.isRestoringArchive,
-      lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      lastSyncedAt: clearLastSyncedAt
+          ? null
+          : (lastSyncedAt ?? this.lastSyncedAt),
       lastErrorCode: clearError ? null : (lastErrorCode ?? this.lastErrorCode),
       loaded: loaded ?? this.loaded,
     );
@@ -196,6 +217,7 @@ class LocalBackupNotifier extends StateNotifier<LocalBackupState> {
     state = state.copyWith(
       choice: choice,
       lastSyncedAt: rawTime != null ? DateTime.tryParse(rawTime) : null,
+      clearLastSyncedAt: rawTime == null,
       lastErrorCode: lastError,
       clearError: lastError == null,
       loaded: true,
@@ -218,7 +240,7 @@ class LocalBackupNotifier extends StateNotifier<LocalBackupState> {
   }
 
   /// Explicitly declines automatic off-device backup ("Keep on this phone
-  /// only"). Settings will show "Not backed up".
+  /// only") or turns off iCloud Drive backup. Settings will show "Not backed up".
   Future<void> declineLocalBackup() async {
     final vault = _ref.read(icloudVaultServiceProvider);
     await vault.saveChoice(LocalBackupChoice.declined);
@@ -258,6 +280,74 @@ class LocalBackupNotifier extends StateNotifier<LocalBackupState> {
       }
     });
     return run;
+  }
+
+  /// Serializes permanent photo/piece deletion against any in-flight vault
+  /// sync and updates [LocalBackupState] with the resulting sync outcome.
+  Future<void> onPermanentPhotosDeleted(
+    List<({String pieceId, String photoId})> deletedPhotos,
+  ) async {
+    if (!state.loaded) {
+      await refreshFromPrefs();
+    }
+    if (state.choice != LocalBackupChoice.icloudVault) return;
+
+    final auth = _ref.read(authProvider);
+    final locked = _ref.read(deviceLockedProvider);
+    final owner = _ref.read(localDataOwnerProvider);
+    if (auth.isSignedIn || locked || owner != null) return;
+
+    // Wait for any in-flight sync to settle so deletion never races a write.
+    final active = _inFlightVaultSync;
+    if (active != null) {
+      try {
+        await active;
+      } catch (_) {}
+    }
+
+    Future<ICloudVaultSyncResult> runDelete() async {
+      if (mounted) state = state.copyWith(isSyncingVault: true);
+      try {
+        final result = await _ref
+            .read(icloudVaultServiceProvider)
+            .deletePhotosFromVault(
+              deletedPhotos: deletedPhotos,
+              isSignedIn: auth.isSignedIn,
+              deviceLocked: locked,
+              localDataOwnerUid: owner,
+            );
+        final resolved =
+            result ??
+            const ICloudVaultSyncResult(
+              succeeded: false,
+              backedUpPhotos: 0,
+              totalPhotos: 0,
+            );
+        if (mounted && result != null) {
+          state = state.copyWith(
+            isSyncingVault: false,
+            lastSyncedAt: result.verifiedAt ?? state.lastSyncedAt,
+            lastErrorCode: result.errorCode,
+            clearError: result.errorCode == null,
+          );
+        }
+        return resolved;
+      } finally {
+        if (mounted && state.isSyncingVault) {
+          state = state.copyWith(isSyncingVault: false);
+        }
+      }
+    }
+
+    final run = runDelete();
+    _inFlightVaultSync = run;
+    try {
+      await run;
+    } finally {
+      if (identical(_inFlightVaultSync, run)) {
+        _inFlightVaultSync = null;
+      }
+    }
   }
 
   Future<ICloudVaultSyncResult> _runSyncVault() async {
@@ -302,7 +392,13 @@ class LocalBackupNotifier extends StateNotifier<LocalBackupState> {
 
   /// Exports a Portable Backup Archive (`.zip`) to a temp file and hands it to
   /// the native iOS Files / Android SAF picker. Returns `null` if cancelled.
+  /// Refuses to export when the device is foreign-locked.
   Future<PortableBackupExportResult?> exportPortableArchive() async {
+    if (_ref.read(deviceLockedProvider)) {
+      throw const ArchiveRestoreRefusedException(
+        ArchiveRestoreRefusedReason.foreignLocked,
+      );
+    }
     if (state.isExportingArchive) return null;
     if (mounted) state = state.copyWith(isExportingArchive: true);
     File? tempZip;
@@ -317,7 +413,10 @@ class LocalBackupNotifier extends StateNotifier<LocalBackupState> {
 
       final exportResult = await _ref
           .read(portableBackupServiceProvider)
-          .exportArchiveToFile(tempZip);
+          .exportArchiveToFile(
+            tempZip,
+            deviceLocked: _ref.read(deviceLockedProvider),
+          );
 
       final savedLabel = await _ref
           .read(localBackupPlatformProvider)
