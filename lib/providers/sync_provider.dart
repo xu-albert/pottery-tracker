@@ -588,7 +588,12 @@ class SyncNotifier extends StateNotifier<SyncState> {
     }
     if (!_canContinue(session)) return;
     if (dueIds.isEmpty) {
-      final earliest = await _syncService.earliestFailedPhotoRetryAt();
+      DateTime? earliest;
+      try {
+        earliest = await _syncService.earliestFailedPhotoRetryAt();
+      } catch (_) {
+        earliest = null;
+      }
       if (earliest != null && _canContinue(session)) {
         await _schedulePhotoRetry(session);
       }
