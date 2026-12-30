@@ -203,25 +203,29 @@ class LocalBackupNotifier extends StateNotifier<LocalBackupState> {
   Future<ICloudVaultSyncResult>? _inFlightVaultSync;
 
   Future<void> refreshFromPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final choice = LocalBackupChoice.fromStorage(
-      prefs.getString(ICloudVaultService.localBackupChoiceKey),
-    );
-    final rawTime = prefs.getString(
-      ICloudVaultService.localBackupLastSyncedAtKey,
-    );
-    final lastError = prefs.getString(
-      ICloudVaultService.localBackupLastErrorKey,
-    );
-    if (!mounted) return;
-    state = state.copyWith(
-      choice: choice,
-      lastSyncedAt: rawTime != null ? DateTime.tryParse(rawTime) : null,
-      clearLastSyncedAt: rawTime == null,
-      lastErrorCode: lastError,
-      clearError: lastError == null,
-      loaded: true,
-    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final choice = LocalBackupChoice.fromStorage(
+        prefs.getString(ICloudVaultService.localBackupChoiceKey),
+      );
+      final rawTime = prefs.getString(
+        ICloudVaultService.localBackupLastSyncedAtKey,
+      );
+      final lastError = prefs.getString(
+        ICloudVaultService.localBackupLastErrorKey,
+      );
+      if (!mounted) return;
+      state = state.copyWith(
+        choice: choice,
+        lastSyncedAt: rawTime != null ? DateTime.tryParse(rawTime) : null,
+        clearLastSyncedAt: rawTime == null,
+        lastErrorCode: lastError,
+        clearError: lastError == null,
+        loaded: true,
+      );
+    } catch (_) {
+      if (mounted) state = state.copyWith(loaded: true);
+    }
   }
 
   /// Opts into automatic iCloud Drive Vault (iOS local-only) and immediately

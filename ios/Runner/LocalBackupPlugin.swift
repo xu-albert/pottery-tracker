@@ -477,11 +477,13 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     }
     if error.domain == NSCocoaErrorDomain {
       switch error.code {
-      case NSFileWriteOutOfSpaceError, NSUbiquitousFileNotUploadedDueToQuotaError:
+      case CocoaError.fileWriteOutOfSpace.rawValue,
+           CocoaError.ubiquitousFileNotUploadedDueToQuota.rawValue:
         return FlutterError(code: "quota_exceeded", message: error.localizedDescription, details: nil)
-      case NSUbiquitousFileUbiquityServerNotAvailableError:
+      case CocoaError.ubiquitousFileUbiquityServerNotAvailable.rawValue:
         return FlutterError(code: "offline_waiting", message: error.localizedDescription, details: nil)
-      case NSFileReadNoSuchFileError, NSFileNoSuchFileError:
+      case CocoaError.fileReadNoSuchFile.rawValue,
+           CocoaError.fileNoSuchFile.rawValue:
         return FlutterError(code: "not_found", message: error.localizedDescription, details: nil)
       default:
         break
