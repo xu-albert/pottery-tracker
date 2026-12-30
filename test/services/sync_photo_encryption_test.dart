@@ -407,6 +407,7 @@ void main() {
     final mainFile = photoPaths.mainFile('piece-1', 'photo-1')
       ..parent.createSync(recursive: true)
       ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+    final preHealModified = mainFile.lastModifiedSync();
     final beforeHeal = EncryptedFileImage(
       mainFile,
       encryption: photoEncryption,
@@ -429,6 +430,9 @@ void main() {
 
     await sync.pullChangedSince(uid);
 
+    // Pin mtime back to its pre-heal value so equality must break via
+    // EncryptedFileImage.invalidatePath rather than timestamp drift alone.
+    mainFile.setLastModifiedSync(preHealModified);
     final afterHeal = EncryptedFileImage(mainFile, encryption: photoEncryption);
     expect(afterHeal, isNot(equals(beforeHeal)));
 

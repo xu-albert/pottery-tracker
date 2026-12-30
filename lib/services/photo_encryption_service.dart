@@ -267,7 +267,7 @@ class PhotoEncryptionService {
   static bool _canReadFileWithMacKeySync(File file, Uint8List? macKey) {
     try {
       final stat = file.statSync();
-      if (stat.type == FileSystemEntityType.notFound || stat.size == 0) {
+      if (stat.type != FileSystemEntityType.file || stat.size == 0) {
         return false;
       }
     } on FileSystemException {

@@ -220,6 +220,7 @@ void main() {
       final plainBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
 
       final missing = File(p.join(tempDir.path, 'missing.jpg'));
+      final dirAsFile = File(tempDir.path);
       final emptyFile = File(p.join(tempDir.path, 'empty.jpg'))
         ..writeAsBytesSync(const []);
       final emptyEnc = File(p.join(tempDir.path, 'empty_enc.jpg'))
@@ -236,6 +237,7 @@ void main() {
         ..writeAsBytesSync(tamperedBytes);
 
       expect(service.canReadFileSync(missing), isFalse);
+      expect(service.canReadFileSync(dirAsFile), isFalse);
       expect(service.canReadFileSync(emptyFile), isFalse);
       expect(passthrough.canReadFileSync(emptyFile), isFalse);
       expect(service.canReadFileSync(emptyEnc), isFalse);
@@ -248,6 +250,7 @@ void main() {
       expect(
         await service.canReadFiles([
           missing,
+          dirAsFile,
           emptyFile,
           emptyEnc,
           plainFile,
@@ -255,7 +258,7 @@ void main() {
           otherKeyEnc,
           tamperedEnc,
         ]),
-        [false, false, false, true, true, false, false],
+        [false, false, false, false, true, true, false, false],
       );
       expect(await passthrough.canReadFiles([emptyFile, plainFile, validEnc]), [
         false,

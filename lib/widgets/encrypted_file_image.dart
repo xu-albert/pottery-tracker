@@ -22,7 +22,7 @@ class EncryptedFileImage extends ImageProvider<EncryptedFileImage> {
   static ({int size, int modifiedMillis}) _statFileSync(File file) {
     try {
       final stat = file.statSync();
-      if (stat.type == FileSystemEntityType.notFound) {
+      if (stat.type != FileSystemEntityType.file) {
         return (size: -1, modifiedMillis: -1);
       }
       return (
