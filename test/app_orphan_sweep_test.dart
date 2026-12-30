@@ -392,4 +392,105 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'PotteryTrackerApp skips purgeExpiredTrash when locked, when auth is '
+    'unknown on a stamped device, or while orphan sweeper is paused',
+    (tester) async {
+      // 1. Locked device skips startup and resume purge.
+      final lockedRecorder = _RecordingPieceWriter();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(OrphanPhotoSweeper()),
+            pieceWriterProvider.overrideWithValue(lockedRecorder),
+            deviceLockedProvider.overrideWithValue(true),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: 'u1'),
+              ),
+            ),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(lockedRecorder.purgeCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // 2. AuthStatus.unknown on a stamped device skips purge until auth resolves.
+      final unknownRecorder = _RecordingPieceWriter();
+      final authNotifier = AuthNotifier.withState(
+        const AuthState(status: AuthStatus.unknown),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(OrphanPhotoSweeper()),
+            pieceWriterProvider.overrideWithValue(unknownRecorder),
+            localDataOwnerProvider.overrideWith((_) => 'owner-uid'),
+            deviceLockedProvider.overrideWithValue(false),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith((_) => authNotifier),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      expect(unknownRecorder.purgeCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // 3. Paused orphan sweeper (e.g. during deleteAllData) skips purge.
+      final sweeper = OrphanPhotoSweeper();
+      final pausedRecorder = _RecordingPieceWriter();
+      final releasePause = Completer<void>();
+      final pauseFuture = sweeper.pauseDuring(() => releasePause.future);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+            pieceWriterProvider.overrideWithValue(pausedRecorder),
+            deviceLockedProvider.overrideWithValue(false),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: 'u1'),
+              ),
+            ),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(pausedRecorder.purgeCalls, 0);
+      releasePause.complete();
+      await pauseFuture;
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

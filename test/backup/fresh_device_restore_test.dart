@@ -868,10 +868,13 @@ void main() {
       coverPhotoId: 'ph-main',
     );
     await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(counts.last, 1);
 
     clockNow = t0.add(const Duration(hours: 2));
     await writerA.deletePiece('p-race');
     await Future<void>.delayed(const Duration(milliseconds: 20));
+    // Broken piecesStream.asyncExpand emitted 0 here; single SQL count emits 1.
+    expect(counts.last, 1);
 
     // Piece updatedAt moved for mid-pull guard, and pre-existing standalone
     // photo_trash kept its earlier trashedAt.
@@ -886,6 +889,7 @@ void main() {
     clockNow = t0.add(const Duration(hours: 3));
     await writerA.restorePiece('p-race');
     await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(counts.last, 1);
 
     expect(await dbA.trashDao.isPhotoTrashed('ph-main'), isFalse);
     expect(await dbA.trashDao.isPhotoTrashed('ph-old-deleted'), isTrue);
@@ -894,15 +898,20 @@ void main() {
       t0.add(const Duration(hours: 3)),
     );
 
-    // Deleting the only active photo clears coverPhotoId; restoring it
-    // restores coverPhotoId too.
+    // Deleting the only active photo clears coverPhotoId; now 2 standalone
+    // photos are in Trash; restoring ph-main restores coverPhotoId and drops
+    // the count back to 1.
     await writerA.deletePhoto(
       pieceId: 'p-race',
       photoId: 'ph-main',
       coverPhotoId: 'ph-main',
     );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(counts.last, 2);
     expect((await dbA.piecesDao.getPieceById('p-race'))!.coverPhotoId, isNull);
     await writerA.restorePhoto('ph-main');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(counts.last, 1);
     expect(
       (await dbA.piecesDao.getPieceById('p-race'))!.coverPhotoId,
       'ph-main',
@@ -911,7 +920,6 @@ void main() {
     // Empty trash clears remaining standalone photo and stream emits 0.
     await writerA.emptyTrash();
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(counts.contains(1), isTrue);
     expect(counts.last, 0);
 
     // 2. Corrupt non-JPEG cloud object is rejected by _downloadPhoto and
