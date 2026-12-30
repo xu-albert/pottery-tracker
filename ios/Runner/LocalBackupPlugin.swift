@@ -284,6 +284,11 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     let coordinator = NSFileCoordinator(filePresenter: nil)
     coordinator.coordinate(writingItemAt: targetURL, options: .forReplacing, error: &coordinatorError) { url in
       do {
+        // Skip rewriting when identical bytes are already on disk so retries do
+        // not reset iOS bird's in-flight upload state and livelock backed_up.
+        if let existing = try? Data(contentsOf: url), existing == data {
+          return
+        }
         try data.write(to: url, options: .atomic)
       } catch {
         writeError = error
@@ -293,17 +298,37 @@ final class LocalBackupPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     if let err = writeError { throw err }
 
     // Inspect ubiquitous upload state rather than treating local APFS write as
-    // off-device protection. If iCloud reports a quota/upload error or has not
-    // yet uploaded the file, surface that state honestly so Dart does not mark
-    // the photo backed_up prematurely.
-    if let values = try? targetURL.resourceValues(forKeys: [
+    // off-device protection. Because bird uploads asynchronously after the
+    // local write, poll briefly on this utility queue while the upload is in
+    // progress, invalidating cached resource values on each check.
+    var probeURL = targetURL
+    let keys: Set<URLResourceKey> = [
       .ubiquitousItemUploadingErrorKey,
       .ubiquitousItemIsUploadedKey,
-    ]) {
+      .ubiquitousItemIsUploadingKey,
+    ]
+    for attempt in 0..<8 {
+      probeURL.removeAllCachedResourceValues()
+      guard let values = try? probeURL.resourceValues(forKeys: keys) else {
+        break
+      }
       if let uploadError = values.ubiquitousItemUploadingError as NSError? {
         throw uploadError
       }
-      if values.ubiquitousItemIsUploaded == false {
+      if values.ubiquitousItemIsUploaded == true {
+        return
+      }
+      if attempt < 7 {
+        Thread.sleep(forTimeInterval: 0.25)
+      }
+    }
+
+    probeURL.removeAllCachedResourceValues()
+    if let finalValues = try? probeURL.resourceValues(forKeys: keys) {
+      if let uploadError = finalValues.ubiquitousItemUploadingError as NSError? {
+        throw uploadError
+      }
+      if finalValues.ubiquitousItemIsUploaded == false {
         throw NSError(domain: "LocalBackupPlugin", code: 1004, userInfo: [
           NSLocalizedDescriptionKey: "offline_waiting"
         ])

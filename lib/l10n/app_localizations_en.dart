@@ -1205,11 +1205,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'This device is locked to another account and cannot restore an archive.';
 
   @override
-  String portableArchiveRestoreFailed(String reason) {
-    return 'Could not restore backup: $reason';
-  }
-
-  @override
   String get portableArchiveExportFailed => 'Could not export backup archive.';
 
   @override

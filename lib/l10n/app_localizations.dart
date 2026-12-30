@@ -1994,12 +1994,6 @@ abstract class AppLocalizations {
   /// **'This device is locked to another account and cannot restore an archive.'**
   String get portableArchiveRestoreRefusedLocked;
 
-  /// Error toast when archive or iCloud restore fails
-  ///
-  /// In en, this message translates to:
-  /// **'Could not restore backup: {reason}'**
-  String portableArchiveRestoreFailed(String reason);
-
   /// Error toast when archive export fails
   ///
   /// In en, this message translates to:

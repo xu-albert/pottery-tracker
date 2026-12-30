@@ -735,13 +735,6 @@
   "@portableArchiveSignedInConfirmMessage": { "description": "Confirmation message before restoring an archive into a signed-in account" },
   "portableArchiveRestoreRefusedLocked": "This device is locked to another account and cannot restore an archive.",
   "@portableArchiveRestoreRefusedLocked": { "description": "Error when archive restore is refused on a foreign-locked device" },
-  "portableArchiveRestoreFailed": "Could not restore backup: {reason}",
-  "@portableArchiveRestoreFailed": {
-    "description": "Error toast when archive or iCloud restore fails",
-    "placeholders": {
-      "reason": { "type": "String" }
-    }
-  },
   "portableArchiveExportFailed": "Could not export backup archive.",
   "@portableArchiveExportFailed": { "description": "Error toast when archive export fails" },
   "bannerICloudErrorMessage": "iCloud Drive backup needs attention.",

@@ -10,9 +10,11 @@ import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/features/piece_detail/widgets/photo_gallery.dart';
 import 'package:pottery_tracker/l10n/app_localizations.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
+import 'package:pottery_tracker/providers/local_backup_provider.dart';
 import 'package:pottery_tracker/providers/photo_encryption_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
+import 'package:pottery_tracker/services/icloud_vault_service.dart';
 import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 
@@ -223,5 +225,90 @@ void main() {
         expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'renders pending/failed/unrecoverable local vault badges for local-only iCloud vault users and omits badge for backed_up photos',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('pg_local_vault_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              photoPathsProvider.overrideWithValue(PhotoPaths(tempDir.path)),
+              authProvider.overrideWith(
+                (_) => AuthNotifier.withState(
+                  const AuthState(status: AuthStatus.authenticated, uid: null),
+                ),
+              ),
+              localBackupStateProvider.overrideWith(
+                (ref) => _FixedLocalBackupNotifier(
+                  ref,
+                  const LocalBackupState(
+                    choice: LocalBackupChoice.icloudVault,
+                    loaded: true,
+                  ),
+                ),
+              ),
+              photoBackupStatesMapProvider.overrideWith(
+                (ref) => Stream.value({
+                  'p-ok': PhotoBackupState(
+                    photoId: 'p-ok',
+                    state: PhotoBackupStatus.pending,
+                    attemptCount: 0,
+                    localBackupState: PhotoBackupStatus.backedUp,
+                  ),
+                  'p-pending': PhotoBackupState(
+                    photoId: 'p-pending',
+                    state: PhotoBackupStatus.pending,
+                    attemptCount: 0,
+                    localBackupState: PhotoBackupStatus.pending,
+                  ),
+                  'p-failed': PhotoBackupState(
+                    photoId: 'p-failed',
+                    state: PhotoBackupStatus.pending,
+                    attemptCount: 0,
+                    localBackupState: PhotoBackupStatus.failed,
+                  ),
+                  'p-dead': PhotoBackupState(
+                    photoId: 'p-dead',
+                    state: PhotoBackupStatus.pending,
+                    attemptCount: 0,
+                    localBackupState: PhotoBackupStatus.unrecoverable,
+                  ),
+                }),
+              ),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: PhotoGallery(
+                  photos: [
+                    makePhoto(id: 'p-ok'),
+                    makePhoto(id: 'p-pending'),
+                    makePhoto(id: 'p-failed'),
+                    makePhoto(id: 'p-dead'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byIcon(Icons.cloud_upload_outlined), findsOneWidget);
+        expect(find.byIcon(Icons.error_outline), findsOneWidget);
+        expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+      },
+    );
   });
+}
+
+class _FixedLocalBackupNotifier extends LocalBackupNotifier {
+  _FixedLocalBackupNotifier(super.ref, LocalBackupState initial) {
+    state = initial;
+  }
+
+  @override
+  Future<void> refreshFromPrefs() async {}
 }

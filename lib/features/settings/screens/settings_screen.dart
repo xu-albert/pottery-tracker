@@ -636,25 +636,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextButton(
-                      onPressed: () => ref
-                          .read(localBackupStateProvider.notifier)
-                          .syncICloudVaultNow(),
-                      child: Text(
-                        localState.lastErrorCode != null
-                            ? l10n.bannerRetryAction
-                            : l10n.icloudVaultBackUpNow,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _confirmTurnOffICloudVault,
-                      child: Text(l10n.icloudVaultTurnOff),
-                    ),
-                  ],
+              : TextButton(
+                  onPressed: () => ref
+                      .read(localBackupStateProvider.notifier)
+                      .syncICloudVaultNow(),
+                  child: Text(
+                    localState.lastErrorCode != null
+                        ? l10n.bannerRetryAction
+                        : l10n.icloudVaultBackUpNow,
+                  ),
                 ),
+        ),
+        ListTile(
+          enabled: !localState.isSyncingVault,
+          leading: const Icon(Icons.cloud_off_outlined),
+          title: Text(l10n.icloudVaultTurnOff),
+          onTap: localState.isSyncingVault ? null : _confirmTurnOffICloudVault,
         ),
         ListTile(
           enabled: !localState.isRestoringArchive,

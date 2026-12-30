@@ -379,23 +379,14 @@ class ICloudVaultService {
   }
 
   /// Immediately purges the entire iCloud Drive vault directory (called on
-  /// Delete All Data for opted-in local-only users). Propagates platform
-  /// failures after clearing local preferences so callers never silently hide
-  /// a failed purge.
+  /// Delete All Data for opted-in local-only users). Clears local preferences
+  /// only after `deleteICloudVaultAll` succeeds so a retry after an offline or
+  /// transient failure still sees `LocalBackupChoice.icloudVault` and retries
+  /// deleting the remote vault.
   Future<void> deleteAllVaultData() async {
-    Object? platformError;
-    StackTrace? platformStack;
-    try {
-      await _platform.deleteICloudVaultAll();
-    } catch (e, st) {
-      platformError = e;
-      platformStack = st;
-    }
+    await _platform.deleteICloudVaultAll();
     final prefs = await SharedPreferences.getInstance();
     await clearPreferences(prefs);
-    if (platformError != null) {
-      Error.throwWithStackTrace(platformError, platformStack!);
-    }
   }
 
   /// Restores the entire journal and full-size photos from the iCloud Drive

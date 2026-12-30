@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -59,7 +60,9 @@ class _FilesystemLocalBackupPlatform implements LocalBackupPlatform {
   final Directory vaultRoot;
   ICloudAvailability availability = const ICloudAvailability(available: true);
   String? nextWriteErrorCode;
+  String? nextDeleteAllErrorCode;
   int writeCount = 0;
+  int deleteAllCount = 0;
 
   @override
   Future<String?> exportArchiveToPicker({
@@ -124,6 +127,10 @@ class _FilesystemLocalBackupPlatform implements LocalBackupPlatform {
 
   @override
   Future<void> deleteICloudVaultAll() async {
+    deleteAllCount++;
+    if (nextDeleteAllErrorCode != null) {
+      throw LocalBackupPlatformException(nextDeleteAllErrorCode!);
+    }
     if (await vaultRoot.exists()) await vaultRoot.delete(recursive: true);
   }
 }
@@ -495,6 +502,120 @@ void main() {
           isSignedIn: false,
         ),
         throwsA(isA<ArchiveIntegrityException>()),
+      );
+
+      // Unsafe pieceId/photoId traversal and archivePath mismatch inside
+      // journal_backup_v1.json are rejected with unsafePath before disk writes.
+      final validBytes = _makeValidJpeg(9);
+      final validSha = sha256.convert(validBytes).toString();
+      final badIdJournal = utf8.encode(
+        jsonEncode({
+          'schemaVersion': 1,
+          'exportedAt': DateTime.utc(2026, 6, 1).toIso8601String(),
+          'clays': [],
+          'glazes': [],
+          'tags': [],
+          'pieces': [],
+          'photos': [
+            {
+              'id': '../escape',
+              'pieceId': 'piece-1',
+              'sortOrder': 0,
+              'dateTaken': DateTime.utc(2026, 6, 1).toIso8601String(),
+              'createdAt': DateTime.utc(2026, 6, 1).toIso8601String(),
+              'archivePath': 'photos/piece-1/ok.jpg',
+              'sha256': validSha,
+            },
+          ],
+          'pieceGlazes': [],
+          'pieceTags': [],
+        }),
+      );
+      final badIdManifest = utf8.encode(
+        jsonEncode({
+          'schemaVersion': 1,
+          'files': {
+            'journal_backup_v1.json': {
+              'sha256': sha256.convert(badIdJournal).toString(),
+              'bytes': badIdJournal.length,
+            },
+            'photos/piece-1/ok.jpg': {
+              'sha256': validSha,
+              'bytes': validBytes.length,
+            },
+          },
+        }),
+      );
+      await expectLater(
+        importerB.restoreFromFiles(
+          manifestBytes: Uint8List.fromList(badIdManifest),
+          journalBytes: Uint8List.fromList(badIdJournal),
+          photoBytesByPath: {'photos/piece-1/ok.jpg': validBytes},
+          deviceLocked: false,
+          isSignedIn: false,
+        ),
+        throwsA(
+          isA<ArchiveIntegrityException>().having(
+            (e) => e.code,
+            'code',
+            ArchiveIntegrityErrorCode.unsafePath,
+          ),
+        ),
+      );
+
+      final mismatchJournal = utf8.encode(
+        jsonEncode({
+          'schemaVersion': 1,
+          'exportedAt': DateTime.utc(2026, 6, 1).toIso8601String(),
+          'clays': [],
+          'glazes': [],
+          'tags': [],
+          'pieces': [],
+          'photos': [
+            {
+              'id': 'photo-1',
+              'pieceId': 'piece-1',
+              'sortOrder': 0,
+              'dateTaken': DateTime.utc(2026, 6, 1).toIso8601String(),
+              'createdAt': DateTime.utc(2026, 6, 1).toIso8601String(),
+              'archivePath': 'photos/other-piece/photo-1.jpg',
+              'sha256': validSha,
+            },
+          ],
+          'pieceGlazes': [],
+          'pieceTags': [],
+        }),
+      );
+      final mismatchManifest = utf8.encode(
+        jsonEncode({
+          'schemaVersion': 1,
+          'files': {
+            'journal_backup_v1.json': {
+              'sha256': sha256.convert(mismatchJournal).toString(),
+              'bytes': mismatchJournal.length,
+            },
+            'photos/other-piece/photo-1.jpg': {
+              'sha256': validSha,
+              'bytes': validBytes.length,
+            },
+          },
+        }),
+      );
+      await expectLater(
+        importerB.restoreFromFiles(
+          manifestBytes: Uint8List.fromList(mismatchManifest),
+          journalBytes: Uint8List.fromList(mismatchJournal),
+          photoBytesByPath: {'photos/other-piece/photo-1.jpg': validBytes},
+          deviceLocked: false,
+          isSignedIn: false,
+        ),
+        throwsA(
+          isA<ArchiveIntegrityException>().having(
+            (e) => e.code,
+            'code',
+            ArchiveIntegrityErrorCode.unsafePath,
+          ),
+        ),
       );
     },
   );
@@ -1087,6 +1208,101 @@ void main() {
         prefs.getString(ICloudVaultService.localBackupLastErrorKey),
         isNull,
       );
+    },
+  );
+
+  test(
+    'POT-28 Part 2: SyncNotifier.deleteAllData preserves local_backup_choice on vault delete failure for retry and skips vault delete when declined or cloud-owned',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(() async => db.close());
+
+      final enc = PhotoEncryptionService(masterKey: 'delete-all-key');
+      await _seedSampleLibrary(
+        db: db,
+        docsDir: docsDirA,
+        encryption: enc,
+        photo1Bytes: _makeValidJpeg(71),
+        photo2Bytes: _makeValidJpeg(72),
+      );
+
+      FlutterSecureStoragePlatform.instance = FakeSecureStoragePlatform();
+      final keys = EncryptionKeyService();
+      await keys.storeKey('delete-all-key');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProviderChannel, (call) async {
+            if (call.method == 'getApplicationDocumentsDirectory') {
+              return docsDirA.path;
+            }
+            if (call.method == 'getTemporaryDirectory') {
+              return tempRoot.path;
+            }
+            return null;
+          });
+
+      final platform = _FilesystemLocalBackupPlatform(vaultDir);
+      final syncService = SyncService(
+        db,
+        FakeFirebaseFirestore(),
+        MockFirebaseStorage(),
+        keys: keys,
+        orphanSweeper: OrphanPhotoSweeper(),
+        photoEncryption: enc,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          photoPathsProvider.overrideWithValue(PhotoPaths(docsDirA.path)),
+          photoEncryptionProvider.overrideWithValue(enc),
+          localBackupPlatformProvider.overrideWithValue(platform),
+          syncServiceProvider.overrideWithValue(syncService),
+          authProvider.overrideWith(
+            (_) => AuthNotifier.withState(
+              const AuthState(status: AuthStatus.authenticated, uid: null),
+            ),
+          ),
+          localDataOwnerProvider.overrideWith((ref) => null),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 1. Opt in and sync vault, then fail deleteICloudVaultAll -> choice MUST
+      //    remain icloud_vault so the user's retry still deletes the vault.
+      await container
+          .read(localBackupStateProvider.notifier)
+          .enableICloudVault();
+      expect(await platform.listICloudVaultFiles(), isNotEmpty);
+
+      platform.nextDeleteAllErrorCode = 'offline_waiting';
+      final failedResult = await container
+          .read(syncStateProvider.notifier)
+          .deleteAllData();
+      expect(failedResult, DeleteAllDataResult.failed);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(ICloudVaultService.localBackupChoiceKey),
+        LocalBackupChoice.icloudVault.storageValue,
+      );
+      expect(await platform.listICloudVaultFiles(), isNotEmpty);
+
+      // 2. Retry once online -> deletes vault, clears choice, wipes local DB.
+      platform.nextDeleteAllErrorCode = null;
+      final okResult = await container
+          .read(syncStateProvider.notifier)
+          .deleteAllData();
+      expect(okResult, DeleteAllDataResult.deleted);
+      expect(await platform.listICloudVaultFiles(), isEmpty);
+      expect(prefs.getString(ICloudVaultService.localBackupChoiceKey), isNull);
+
+      // 3. When declined or cloud-owned, deleteAllData must NOT touch iCloud vault.
+      final deletesBeforeSkip = platform.deleteAllCount;
+      await prefs.setString(
+        ICloudVaultService.localBackupChoiceKey,
+        LocalBackupChoice.declined.storageValue,
+      );
+      await container.read(syncStateProvider.notifier).deleteAllData();
+      expect(platform.deleteAllCount, deletesBeforeSkip);
     },
   );
 }
