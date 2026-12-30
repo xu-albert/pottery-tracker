@@ -210,12 +210,23 @@ class PieceWriter {
     }
   }
 
-  /// Restores a photo from Recently Deleted back to its piece.
+  /// Restores a standalone photo from Recently Deleted back to its piece.
+  ///
+  /// Refuses to restore if the photo or its parent piece is missing, or if the
+  /// parent piece itself is still in Recently Deleted. Re-attaches
+  /// `coverPhotoId` when the piece currently has no cover photo.
   Future<void> restorePhoto(String photoId) async {
     final trash = _trash;
     if (trash == null) return;
+    final photo = await _photos.getPhotoById(photoId);
+    if (photo == null) return;
+    final piece = await _pieces.getPieceById(photo.pieceId);
+    if (piece == null || await trash.isPieceTrashed(photo.pieceId)) return;
     await trash.restorePhoto(photoId);
     await _sync.afterPhotoWrite(photoId);
+    if (piece.coverPhotoId == null) {
+      await setCoverPhoto(photo.pieceId, photoId);
+    }
   }
 
   /// Stores [orderedIds] as the new display order, first photo on top.
@@ -231,8 +242,13 @@ class PieceWriter {
   }
 
   /// Deletes a piece. When [TrashDao] is configured, moves the piece and its
-  /// photos to Recently Deleted for 30 days while preserving local files and
-  /// Cloud Storage blobs; otherwise permanently deletes immediately.
+  /// active photos to Recently Deleted for 30 days while preserving local files
+  /// and Cloud Storage blobs; otherwise permanently deletes immediately.
+  ///
+  /// Bumps `pieces.updatedAt` so `SyncService._mergeRemoteDoc`'s mid-pull guard
+  /// protects the trashed state, and preserves any pre-existing standalone
+  /// `photo_trash` rows so previously deleted photos keep their original expiry
+  /// and are not resurrected if the piece is later restored.
   Future<void> deletePiece(String pieceId) async {
     final trash = _trash;
     if (trash != null) {
@@ -241,13 +257,20 @@ class PieceWriter {
         pieceId,
         includeTrashed: true,
       );
+      final newlyTrashedPhotoIds = <String>[];
       await trash.trashPiece(pieceId, trashedAt: now);
       for (final photo in photos) {
-        await trash.trashPhoto(photo.id, pieceId, trashedAt: now);
+        if (!await trash.isPhotoTrashed(photo.id)) {
+          await trash.trashPhoto(photo.id, pieceId, trashedAt: now);
+          newlyTrashedPhotoIds.add(photo.id);
+        }
       }
+      await _pieces.updatePiece(
+        PiecesCompanion(id: Value(pieceId), updatedAt: Value(now)),
+      );
       await _sync.afterPieceWrite(pieceId);
-      for (final photo in photos) {
-        await _sync.afterPhotoWrite(photo.id);
+      for (final photoId in newlyTrashedPhotoIds) {
+        await _sync.afterPhotoWrite(photoId);
       }
       return;
     }
@@ -255,20 +278,35 @@ class PieceWriter {
     await permanentlyDeletePiece(pieceId);
   }
 
-  /// Restores a piece and all of its photos and journal links from Recently
-  /// Deleted.
+  /// Restores a piece and the photos that were trashed with it (never
+  /// resurrecting standalone photos that were explicitly deleted before the
+  /// piece was trashed). Bumps `pieces.updatedAt` for the mid-pull sync guard.
   Future<void> restorePiece(String pieceId) async {
     final trash = _trash;
     if (trash == null) return;
+    final pieceTrashEntry = await trash.getPieceTrashEntry(pieceId);
+    if (pieceTrashEntry == null) return;
+    final now = _now();
     final photos = await _photos.getPhotosForPiece(
       pieceId,
       includeTrashed: true,
     );
+    final restoredPhotoIds = <String>[];
     await trash.restorePiece(pieceId);
-    await trash.restorePhotosForPiece(pieceId);
-    await _sync.afterPieceWrite(pieceId);
     for (final photo in photos) {
-      await _sync.afterPhotoWrite(photo.id);
+      final photoTrashEntry = await trash.getPhotoTrashEntry(photo.id);
+      if (photoTrashEntry != null &&
+          !photoTrashEntry.trashedAt.isBefore(pieceTrashEntry.trashedAt)) {
+        await trash.restorePhoto(photo.id);
+        restoredPhotoIds.add(photo.id);
+      }
+    }
+    await _pieces.updatePiece(
+      PiecesCompanion(id: Value(pieceId), updatedAt: Value(now)),
+    );
+    await _sync.afterPieceWrite(pieceId);
+    for (final photoId in restoredPhotoIds) {
+      await _sync.afterPhotoWrite(photoId);
     }
   }
 

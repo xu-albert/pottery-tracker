@@ -68,7 +68,9 @@ void main() {
       expect(find.byType(CupertinoAlertDialog), findsOneWidget);
       expect(find.text('Delete Photo?'), findsOneWidget);
       expect(
-        find.text('This photo will be permanently deleted.'),
+        find.text(
+          'This photo will move to Recently Deleted for 30 days before permanent removal.',
+        ),
         findsOneWidget,
       );
       expect(deleted, isEmpty, reason: 'nothing is deleted until confirmed');

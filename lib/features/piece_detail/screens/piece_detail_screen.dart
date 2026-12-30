@@ -172,7 +172,11 @@ class _PieceDetailScreenState extends ConsumerState<PieceDetailScreen> {
     HapticFeedback.mediumImpact();
     ref.read(analyticsProvider)?.logEvent(name: 'piece_deleted');
 
-    if (mounted) context.go('/');
+    if (mounted) {
+      final l10n = AppLocalizations.of(context)!;
+      AppSnackbar.show(context, message: l10n.itemMovedToTrash);
+      context.go('/');
+    }
   }
 
   Future<void> _updateField({

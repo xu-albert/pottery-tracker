@@ -167,10 +167,35 @@ class SyncService {
     return photoRetryBackoff[index];
   }
 
+  /// Persisted preference keys for UI warnings/dismissals that must survive
+  /// restarts and be cleared on `deleteLocalData`.
+  static const zeroPhotoPullWarningKey = 'zeroPhotoPullWarning';
+  static const localBackupBannerDismissedKey = 'localBackupBannerDismissed';
+
   /// Resets any `uploading` backup rows left behind by a crash or killed
   /// process back to `pending` so launch/resume backfill picks them up.
   Future<int> resetInterruptedUploads() =>
       _db.photoBackupDao.resetUploadingToPending();
+
+  /// Returns the earliest `nextRetryAt` among currently `failed` photo backup
+  /// rows, or null when no photo upload is awaiting backoff retry.
+  Future<DateTime?> earliestFailedPhotoRetryAt() async {
+    final states = await _db.photoBackupDao.getAllStates();
+    DateTime? earliest;
+    for (final s in states) {
+      if (s.state != PhotoBackupStatus.failed) continue;
+      final at = s.nextRetryAt;
+      if (at != null && (earliest == null || at.isBefore(earliest))) {
+        earliest = at;
+      }
+    }
+    return earliest;
+  }
+
+  /// Returns photo IDs whose backup state is `pending` or `failed` with a
+  /// retry window that has elapsed at [now].
+  Future<Set<String>> getDueRetryPhotoIds(DateTime now) =>
+      _db.photoBackupDao.getDueRetryPhotoIds(now);
 
   /// Returns true when `Documents/photos/` currently holds at least one `.jpg`
   /// file on disk. Used by the zero-photo Firestore pull guard so a post-sync
@@ -389,6 +414,8 @@ class SyncService {
     await prefs.remove(localDataOwnerKey);
     await prefs.remove(deviceContestedKey);
     await prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
+    await prefs.remove(zeroPhotoPullWarningKey);
+    await prefs.remove(localBackupBannerDismissedKey);
 
     // Raised last, so everything that could be cleared has been: the wipe is
     // best-effort, the *reporting* is not. The confirmation the user answered
@@ -1071,22 +1098,43 @@ class SyncService {
         try {
           final meta = await _probeValidRemoteObject(ref);
           if (meta != null) {
-            await _publishCloudUrlAndMarkBackedUp(
-              uid,
-              photo.id,
-              ref,
-              photo.cloudUrl!,
-              contentSha256: inspection.contentSha256,
-              now: ts,
+            // Storage object verified via zero-egress getMetadata(): record
+            // local verification without rewriting the unchanged Firestore doc.
+            await _db.photoBackupDao.upsertState(
+              PhotoBackupStatesCompanion(
+                photoId: Value(photo.id),
+                contentSha256: inspection.contentSha256 != null
+                    ? Value(inspection.contentSha256)
+                    : const Value.absent(),
+                state: const Value(PhotoBackupStatus.backedUp),
+                attemptCount: const Value(0),
+                nextRetryAt: const Value(null),
+                lastErrorCode: const Value(null),
+                lastVerifiedAt: Value(ts),
+              ),
             );
             verified++;
             continue;
           }
-          // Remote object disappeared despite cloudUrl: clear stale URL so we
-          // re-upload if local JPEG is valid or mark unrecoverable otherwise.
+          // Remote object disappeared despite cloudUrl: clear stale URL locally
+          // and in Firestore (when live) so a subsequent pull cannot restore
+          // the broken URL or mask failed/unrecoverable status.
           await _db.photosDao.updatePhoto(
             PhotosCompanion(id: Value(photo.id), cloudUrl: const Value(null)),
           );
+          try {
+            final photoDocRef = _col(uid, 'photos').doc(photo.id);
+            final photoSnap = await photoDocRef.get(
+              const GetOptions(source: Source.server),
+            );
+            final remoteData = photoSnap.data() as Map<String, dynamic>?;
+            if (photoSnap.exists && remoteData?['deletedAt'] == null) {
+              await photoDocRef.update({
+                'cloudUrl': null,
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+          } catch (_) {}
         } catch (e) {
           final nextAttempts = (state?.attemptCount ?? 0) + 1;
           await _db.photoBackupDao.upsertState(
@@ -1106,10 +1154,18 @@ class SyncService {
         }
       }
 
-      // Ensure parent piece doc exists in Firestore before publishing photo.
+      // Only create a missing parent piece doc in Firestore — never overwrite
+      // an existing piece doc (which may carry newer remote edits) and never
+      // resurrect a tombstoned piece.
       if (inspection.validJpeg) {
         try {
-          await pushPiece(uid, photo.pieceId);
+          final pieceSnap = await _col(
+            uid,
+            'pieces',
+          ).doc(photo.pieceId).get(const GetOptions(source: Source.server));
+          if (!pieceSnap.exists) {
+            await pushPiece(uid, photo.pieceId);
+          }
         } catch (_) {}
       }
 
@@ -2079,15 +2135,6 @@ class SyncService {
       ),
     );
     await _applyRemotePhotoTrash(doc.id, pieceId, d);
-    if (cloudUrl != null) {
-      await _db.photoBackupDao.upsertState(
-        PhotoBackupStatesCompanion(
-          photoId: Value(doc.id),
-          state: const Value(PhotoBackupStatus.backedUp),
-          lastVerifiedAt: Value(DateTime.now()),
-        ),
-      );
-    }
   }
 
   Future<void> _updatePhotoFromRemote(QueryDocumentSnapshot doc) async {
@@ -2109,15 +2156,6 @@ class SyncService {
     );
     if (pieceId != null) {
       await _applyRemotePhotoTrash(doc.id, pieceId, d);
-    }
-    if (cloudUrl != null) {
-      await _db.photoBackupDao.upsertState(
-        PhotoBackupStatesCompanion(
-          photoId: Value(doc.id),
-          state: const Value(PhotoBackupStatus.backedUp),
-          lastVerifiedAt: Value(DateTime.now()),
-        ),
-      );
     }
   }
 
@@ -2478,6 +2516,24 @@ class SyncService {
       return;
     }
 
+    // Never wrap corrupt non-JPEG cloud bytes from a legacy client into a
+    // valid-HMAC PTE1 envelope (sibling of POT-25 Scenario 3).
+    if (!PhotoEncryptionService.isValidJpegBytes(data)) {
+      debugPrint(
+        'SyncService: downloaded photo ${photo.id} failed JPEG validation '
+        '(${data.length} bytes)',
+      );
+      unawaited(
+        _telemetry.recordNonFatal(
+          StateError('Downloaded photo ${photo.id} is not a valid JPEG'),
+          StackTrace.current,
+          context: 'photo.download_invalid_jpeg',
+          skipIfOffline: false,
+        ),
+      );
+      return;
+    }
+
     // A photo deleted or wiped while its bytes were in flight must not leave
     // orphaned files behind on disk.
     if (await _db.photosDao.getPhotoById(photo.id) == null) return;
@@ -2571,6 +2627,17 @@ class SyncService {
         cloudUrl: recoveredUrl != null
             ? Value(recoveredUrl)
             : const Value.absent(),
+      ),
+    );
+    await _db.photoBackupDao.upsertState(
+      PhotoBackupStatesCompanion(
+        photoId: Value(photo.id),
+        contentSha256: Value(sha256.convert(data).toString()),
+        state: const Value(PhotoBackupStatus.backedUp),
+        attemptCount: const Value(0),
+        nextRetryAt: const Value(null),
+        lastErrorCode: const Value(null),
+        lastVerifiedAt: Value(DateTime.now()),
       ),
     );
 

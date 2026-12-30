@@ -12,9 +12,36 @@ import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/materials_provider.dart';
 import 'package:pottery_tracker/providers/photos_provider.dart';
 
+import 'package:pottery_tracker/services/sync_queue.dart';
+import 'package:pottery_tracker/services/sync_service.dart';
+
 import '../../helpers/fixtures.dart';
 import '../../helpers/mock_providers.dart';
 import '../../helpers/test_helpers.dart';
+
+class _IdleSyncNotifier extends SyncNotifier {
+  _IdleSyncNotifier(Ref ref) : super(ref, SyncQueue(), _NoOpSyncService());
+}
+
+class _NoOpSyncService implements SyncService {
+  @override
+  Future<String?> getLocalDataOwner() async => null;
+
+  @override
+  Future<bool> getDeviceContested() async => false;
+
+  @override
+  Future<Set<String>> pendingPhotoUploadIds() async => const <String>{};
+
+  @override
+  Future<DateTime?> getLastPulledAt(String uid) async => null;
+
+  @override
+  Future<void> checkServerReachability(String uid) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
 
 void main() {
   group('AlbumScreen', () {
@@ -145,6 +172,7 @@ void main() {
               ),
             ),
           ),
+          syncStateProvider.overrideWith((ref) => _IdleSyncNotifier(ref)),
         ],
       );
 

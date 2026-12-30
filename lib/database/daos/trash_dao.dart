@@ -156,13 +156,16 @@ class TrashDao extends DatabaseAccessor<AppDatabase> with _$TrashDaoMixin {
   }
 
   Stream<int> watchTrashedItemCount() {
-    final piecesStream = watchTrashedPieces();
-    final photosStream = watchTrashedStandalonePhotos();
-    return piecesStream.asyncExpand(
-      (trashedPieces) => photosStream.map(
-        (trashedPhotos) => trashedPieces.length + trashedPhotos.length,
-      ),
-    );
+    return customSelect(
+      'SELECT '
+      '(SELECT COUNT(*) FROM piece_trash pt '
+      ' INNER JOIN pieces p ON p.id = pt.piece_id) + '
+      '(SELECT COUNT(*) FROM photo_trash ph '
+      ' INNER JOIN photos f ON f.id = ph.photo_id '
+      ' LEFT JOIN piece_trash pt ON pt.piece_id = ph.piece_id '
+      ' WHERE pt.piece_id IS NULL) AS total',
+      readsFrom: {pieceTrash, photoTrash, pieces, photos},
+    ).watchSingle().map((row) => row.read<int>('total'));
   }
 
   Future<void> clearAll() async {

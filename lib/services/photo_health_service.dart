@@ -212,7 +212,7 @@ class PhotoHealthService {
         unrecoverableCount++;
       } else if (state == PhotoBackupStatus.failed) {
         failedBackupCount++;
-      } else if (state == PhotoBackupStatus.backedUp || hasCloud) {
+      } else if (state == PhotoBackupStatus.backedUp && hasCloud) {
         backedUpCount++;
       } else {
         pendingBackupCount++;

@@ -89,7 +89,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deletePieceConfirmMessage =>
-      'Are you sure you want to delete this piece? This cannot be undone.';
+      'This piece will move to Recently Deleted for 30 days before permanent removal.';
 
   @override
   String get cancel => 'Cancel';
@@ -171,7 +171,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deletePhotoConfirmMessage =>
-      'This photo will be permanently deleted.';
+      'This photo will move to Recently Deleted for 30 days before permanent removal.';
 
   @override
   String get archivePiece => 'Archive';
@@ -966,4 +966,33 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get photoStatusUnrecoverable => 'Photo unreadable';
+
+  @override
+  String get dismiss => 'Dismiss';
+
+  @override
+  String get backupCheckingStatus => 'Checking backup status...';
+
+  @override
+  String get backupErrorOffline =>
+      'Waiting for a connection to finish backing up.';
+
+  @override
+  String get backupErrorTimeout =>
+      'Backup timed out. Try again when your connection is stronger.';
+
+  @override
+  String get backupErrorUnreadable =>
+      'A photo file can\'t be read on this phone and has no cloud copy.';
+
+  @override
+  String get backupErrorPermission =>
+      'Sign in again to continue backing up your photos.';
+
+  @override
+  String get backupErrorQuota => 'Cloud storage limit reached.';
+
+  @override
+  String get backupErrorGeneric =>
+      'Backup couldn\'t finish. Try again in a moment.';
 }

@@ -386,9 +386,63 @@ void main() {
           find.textContaining('1 photo unreadable on this device'),
           findsOneWidget,
         );
+        expect(
+          find.textContaining('Waiting for a connection to finish backing up.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Last error: unavailable'), findsNothing);
         expect(find.text('Verify & Back Up All'), findsOneWidget);
         expect(find.text('Recently Deleted'), findsOneWidget);
         expect(find.text('2 items'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Backup & Recovery never flashes All data backed up while loading',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        when(
+          () => syncService.pullChangedSince(any()),
+        ).thenAnswer((_) async {});
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith(
+                (ref) => _FakeAuthNotifier(
+                  const AuthState(
+                    status: AuthStatus.authenticated,
+                    uid: 'user-a',
+                    displayName: 'A',
+                  ),
+                ),
+              ),
+              authServiceProvider.overrideWithValue(_FakeAuthService()),
+              syncServiceProvider.overrideWithValue(syncService),
+              syncQueueProvider.overrideWithValue(queue),
+              photoBackupSummaryProvider.overrideWith(
+                (ref) => const Stream<PhotoBackupSummary>.empty(),
+              ),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: [Locale('en')],
+              home: SettingsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('All data backed up'), findsNothing);
+        expect(find.text('Checking backup status...'), findsOneWidget);
       },
     );
   });

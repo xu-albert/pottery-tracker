@@ -250,10 +250,10 @@ abstract class AppLocalizations {
   /// **'Delete Piece?'**
   String get deletePieceConfirmTitle;
 
-  /// Delete piece confirmation message
+  /// Delete piece confirmation message explaining 30-day Recently Deleted
   ///
   /// In en, this message translates to:
-  /// **'Are you sure you want to delete this piece? This cannot be undone.'**
+  /// **'This piece will move to Recently Deleted for 30 days before permanent removal.'**
   String get deletePieceConfirmMessage;
 
   /// Cancel action
@@ -400,10 +400,10 @@ abstract class AppLocalizations {
   /// **'Delete Photo?'**
   String get deletePhotoConfirmTitle;
 
-  /// Delete photo confirmation message
+  /// Delete photo confirmation message explaining 30-day Recently Deleted
   ///
   /// In en, this message translates to:
-  /// **'This photo will be permanently deleted.'**
+  /// **'This photo will move to Recently Deleted for 30 days before permanent removal.'**
   String get deletePhotoConfirmMessage;
 
   /// Archive piece action
@@ -1671,6 +1671,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Photo unreadable'**
   String get photoStatusUnrecoverable;
+
+  /// Accessibility tooltip and label for dismissing a banner
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get dismiss;
+
+  /// Shown while photo backup counts are loading
+  ///
+  /// In en, this message translates to:
+  /// **'Checking backup status...'**
+  String get backupCheckingStatus;
+
+  /// Plain-English backup error for offline or network unavailability
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for a connection to finish backing up.'**
+  String get backupErrorOffline;
+
+  /// Plain-English backup error for upload timeout
+  ///
+  /// In en, this message translates to:
+  /// **'Backup timed out. Try again when your connection is stronger.'**
+  String get backupErrorTimeout;
+
+  /// Plain-English backup error for unrecoverable local photo
+  ///
+  /// In en, this message translates to:
+  /// **'A photo file can\'t be read on this phone and has no cloud copy.'**
+  String get backupErrorUnreadable;
+
+  /// Plain-English backup error for auth/permission errors
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again to continue backing up your photos.'**
+  String get backupErrorPermission;
+
+  /// Plain-English backup error for storage quota exceeded
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud storage limit reached.'**
+  String get backupErrorQuota;
+
+  /// Plain-English fallback backup error
+  ///
+  /// In en, this message translates to:
+  /// **'Backup couldn\'t finish. Try again in a moment.'**
+  String get backupErrorGeneric;
 }
 
 class _AppLocalizationsDelegate

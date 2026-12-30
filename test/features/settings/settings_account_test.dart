@@ -250,6 +250,54 @@ void main() {
       verifyNever(() => syncService.deleteLocalData());
     });
 
+    testWidgets('names exact unbacked-up photo count in confirmation dialog', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(
+              (ref) => _FakeAuthNotifier(
+                const AuthState(
+                  status: AuthStatus.authenticated,
+                  uid: 'user-a',
+                  displayName: 'A',
+                ),
+              ),
+            ),
+            authServiceProvider.overrideWithValue(authService),
+            syncServiceProvider.overrideWithValue(syncService),
+            syncQueueProvider.overrideWithValue(queue),
+            photoBackupSummaryProvider.overrideWith(
+              (ref) => Stream.value(
+                const PhotoBackupSummary(
+                  totalPhotos: 4,
+                  backedUpCount: 2,
+                  failedCount: 2,
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: [Locale('en')],
+            home: SettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sign Out'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 photos not backed up yet'), findsOneWidget);
+    });
+
     testWidgets('a tap on the barrier does not sign the user out', (
       tester,
     ) async {

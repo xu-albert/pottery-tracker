@@ -581,19 +581,27 @@ void main() {
       expect(platform.values[_markerName], '2');
     });
 
-    test('redownloadFromCloud deletes encrypted photo files that the new key '
-        'cannot decrypt and clears deferSweepUntilSyncKey', () async {
-      final oldEnc = PhotoEncryptionService(masterKey: _oldPhoneKey);
-      final photoFile = File('${docs.path}/photos/p1/ph1.jpg')
-        ..writeAsBytesSync(oldEnc.encrypt(Uint8List.fromList([0xFF, 0xD8, 1])));
+    test(
+      'redownloadFromCloud keeps encrypted photo files on disk and defers '
+      'orphan sweep until a non-empty cloud pull confirms cloud data exists',
+      () async {
+        final oldEnc = PhotoEncryptionService(masterKey: _oldPhoneKey);
+        final photoFile = File('${docs.path}/photos/p1/ph1.jpg')
+          ..writeAsBytesSync(
+            oldEnc.encrypt(Uint8List.fromList([0xFF, 0xD8, 1])),
+          );
 
-      final db = await recovery.redownloadFromCloud();
-      opened.add(db);
+        final db = await recovery.redownloadFromCloud();
+        opened.add(db);
 
-      expect(photoFile.existsSync(), isFalse);
-      expect(Directory('${docs.path}/photos/p1').existsSync(), isFalse);
-      expect(prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey), isNull);
-    });
+        expect(photoFile.existsSync(), isTrue);
+        expect(Directory('${docs.path}/photos/p1').existsSync(), isTrue);
+        expect(
+          prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey),
+          isTrue,
+        );
+      },
+    );
 
     test('unlockWithPassphrase exposes activeKey that decrypts restored '
         'encrypted photos from the old phone', () async {

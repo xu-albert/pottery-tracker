@@ -12,6 +12,7 @@ import '../../../providers/auth_provider.dart';
 import '../../../providers/photo_encryption_provider.dart';
 import '../../../providers/photo_paths_provider.dart';
 import '../../../providers/sync_provider.dart';
+import '../../../widgets/app_snackbar.dart';
 import '../../../widgets/encrypted_file_image.dart';
 import 'photo_fullscreen.dart';
 
@@ -202,7 +203,12 @@ class PhotoGallery extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed == true) onDelete?.call(photo);
+    if (confirmed == true) {
+      onDelete?.call(photo);
+      if (context.mounted) {
+        AppSnackbar.show(context, message: l10n.itemMovedToTrash);
+      }
+    }
   }
 }
 

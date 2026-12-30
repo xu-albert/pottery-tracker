@@ -19,6 +19,7 @@ import 'materials_provider.dart';
 import 'orphan_photo_sweeper_provider.dart';
 import 'photo_encryption_provider.dart';
 import 'photo_paths_provider.dart';
+import 'piece_writer_provider.dart';
 import 'telemetry_provider.dart';
 import 'transfer_provider.dart';
 
@@ -323,7 +324,7 @@ class SyncNotifier extends StateNotifier<SyncState> {
   bool _queueProcessOwed = false;
   Timer? _processTimer;
   Timer? _photoRetryTimer;
-  int _photoRetryAttempt = 0;
+  int? _autoBackfilledGeneration;
   Future<EraseLocalDataResult?>? _wipeInFlight;
 
   /// Deletes the Firebase account itself.
@@ -511,7 +512,6 @@ class SyncNotifier extends StateNotifier<SyncState> {
     _processTimer?.cancel();
     _photoRetryTimer?.cancel();
     _photoRetryTimer = null;
-    _photoRetryAttempt = 0;
     _queueProcessOwed = false;
     _syncOwed = false;
     _owedSyncForcesFull = false;
@@ -522,52 +522,142 @@ class SyncNotifier extends StateNotifier<SyncState> {
     }
   }
 
-  /// Schedules a single exponential-backoff retry for failed photo uploads
-  /// (2s, 8s, 30s, 2m, 10m capped). Cancelled on sign-out, wipe, or dispose.
-  void _schedulePhotoRetry(_Session session) {
+  /// Schedules a single retry timer derived from the earliest persisted
+  /// `nextRetryAt` among failed photo backup rows (never using a shared batch
+  /// counter). Cancelled on sign-out, wipe, dispose, or when no failed uploads
+  /// remain.
+  Future<void> _schedulePhotoRetry(_Session session) async {
     if (!_canContinue(session)) return;
     _photoRetryTimer?.cancel();
-    _photoRetryAttempt++;
-    final delay = SyncService.retryDelayForAttempt(_photoRetryAttempt);
+    DateTime? earliest;
+    try {
+      earliest = await _syncService.earliestFailedPhotoRetryAt();
+    } catch (_) {
+      // Lightweight mocks in isolated tests may not stub earliestFailedPhotoRetryAt.
+      earliest = null;
+    }
+    if (!_canContinue(session)) return;
+    final now = _clock.now();
+    final Duration delay;
+    if (earliest != null) {
+      final remaining = earliest.difference(now);
+      delay = remaining.isNegative ? Duration.zero : remaining;
+    } else {
+      delay = SyncService.photoRetryBackoff.first;
+    }
     _photoRetryTimer = _clock.runAfter(delay, () {
       if (!_canContinue(session)) return;
       unawaited(retryPendingPhotoUploads());
     });
   }
 
-  /// Retries pending/failed photo uploads (e.g. on `AppLifecycleState.resumed`
-  /// or when an exponential backoff window elapses).
+  Future<void> _cancelPhotoRetryIfNoneFailed(_Session session) async {
+    if (!_canContinue(session)) return;
+    try {
+      final earliest = await _syncService.earliestFailedPhotoRetryAt();
+      if (earliest == null) {
+        _photoRetryTimer?.cancel();
+        _photoRetryTimer = null;
+      }
+    } catch (_) {}
+  }
+
+  /// Retries pending/failed photo uploads. Timer wakeups (`forceRetry: false`)
+  /// respect persisted `photo_backup_states.nextRetryAt` via
+  /// `getDueRetryPhotoIds`; `AppLifecycleState.resumed` passes
+  /// `forceRetry: true` to retry immediately.
   Future<void> retryPendingPhotoUploads({bool forceRetry = false}) async {
     if (_wiping || _syncing) return;
     final auth = _ref.read(authProvider);
     if (!auth.isSignedIn || auth.uid == null) return;
     final _Session session = (uid: auth.uid!, generation: _generation);
-    final pendingIds = await _syncService.pendingPhotoUploadIds();
-    if (!_canContinue(session) || pendingIds.isEmpty) return;
     if (forceRetry) {
       _photoRetryTimer?.cancel();
-      _photoRetryAttempt = 0;
+      _photoRetryTimer = null;
+      final pendingIds = await _syncService.pendingPhotoUploadIds();
+      if (!_canContinue(session) || pendingIds.isEmpty) return;
+      await syncNow();
+      return;
+    }
+
+    Set<String> dueIds;
+    try {
+      dueIds = await _syncService.getDueRetryPhotoIds(_clock.now());
+    } catch (_) {
+      dueIds = await _syncService.pendingPhotoUploadIds();
+    }
+    if (!_canContinue(session)) return;
+    if (dueIds.isEmpty) {
+      final earliest = await _syncService.earliestFailedPhotoRetryAt();
+      if (earliest != null && _canContinue(session)) {
+        await _schedulePhotoRetry(session);
+      }
+      return;
     }
     await syncNow();
   }
 
-  /// Runs a full isolate-offloaded backup verification and backfill pass
-  /// (bypassing retry backoff) followed by a full sync.
+  /// Runs a non-blocking automatic backfill pass once per signed-in session
+  /// under `_syncing`, so upgraded libraries verify existing cloud URLs and
+  /// unreadable `cloudUrl == null` files heal or transition to `unrecoverable`.
+  Future<void> runAutoBackfillIfNeeded() async {
+    if (_wiping || _syncing) return;
+    final auth = _ref.read(authProvider);
+    if (!auth.isSignedIn || auth.uid == null) return;
+    final _Session session = (uid: auth.uid!, generation: _generation);
+    if (_autoBackfilledGeneration == session.generation) return;
+    _autoBackfilledGeneration = session.generation;
+
+    _syncing = true;
+    try {
+      if (await _claimOrBlock(session)) return;
+      await _syncService.runPhotoBackupBackfill(
+        session.uid,
+        forceRetry: false,
+        now: _clock.now(),
+        canContinue: () => _canContinue(session),
+      );
+      if (_canContinue(session)) {
+        await _refreshPendingCount(session: session);
+      }
+    } catch (e, st) {
+      if (_canContinue(session)) {
+        unawaited(
+          _telemetry.recordNonFatal(e, st, context: 'sync.auto_backfill'),
+        );
+      }
+    } finally {
+      _releaseSyncing();
+    }
+    await _payOwedSync();
+  }
+
+  /// Pulls remote state first via `syncNow(forceFullSync: true)`, then runs an
+  /// isolate-offloaded backup verification and backfill pass under `_syncing`
+  /// (bypassing retry backoff) so wipes, deletes, and concurrent syncs can
+  /// never race with backfill.
   Future<void> verifyAndBackUpAll() async {
     final auth = _ref.read(authProvider);
     if (!auth.isSignedIn || auth.uid == null) {
       state = const SyncState(status: SyncStatus.disabled);
       return;
     }
-    if (_wiping) return;
+    if (_wiping || _syncing) return;
     _photoRetryTimer?.cancel();
-    _photoRetryAttempt = 0;
+    _photoRetryTimer = null;
     final _Session session = (uid: auth.uid!, generation: _generation);
-    if (await _claimOrBlock(session)) return;
-    state = state.copyWith(status: SyncStatus.syncing);
+
+    // Pull first so newer remote edits land before backfill inspects or
+    // uploads any local photos.
+    await syncNow(forceFullSync: true);
+    if (!_canContinue(session) || _syncing || _wiping) return;
+
+    _syncing = true;
     try {
+      if (await _claimOrBlock(session)) return;
       await _syncService.checkServerReachability(session.uid);
       if (!_canContinue(session)) return;
+      state = state.copyWith(status: SyncStatus.syncing);
       await _syncService.runPhotoBackupBackfill(
         session.uid,
         forceRetry: true,
@@ -575,7 +665,12 @@ class SyncNotifier extends StateNotifier<SyncState> {
         canContinue: () => _canContinue(session),
       );
       if (!_canContinue(session)) return;
-      await _refreshPendingCount(session: session);
+      final pendingCount = await _pendingCount();
+      if (!_canContinue(session)) return;
+      state = state.copyWith(
+        status: SyncStatus.idle,
+        pendingCount: pendingCount,
+      );
     } catch (e, st) {
       await _publishFailure(
         e,
@@ -583,11 +678,10 @@ class SyncNotifier extends StateNotifier<SyncState> {
         session: session,
         context: 'sync.verify_and_backup_all',
       );
-      return;
+    } finally {
+      _releaseSyncing();
     }
-    if (_canContinue(session)) {
-      await syncNow(forceFullSync: true);
-    }
+    await _payOwedSync();
   }
 
   /// Runs a sync that stood down earlier, in the mode it asked for.
@@ -1031,14 +1125,14 @@ class SyncNotifier extends StateNotifier<SyncState> {
             attributes: {'operation': entry.operation.name},
           ),
         );
-        _schedulePhotoRetry(session);
+        unawaited(_schedulePhotoRetry(session));
         return _PushOutcome(
           entry: entry,
           revision: revision,
           acknowledgeQueueEntry: true,
         );
       }
-      _photoRetryAttempt = 0;
+      unawaited(_cancelPhotoRetryIfNoneFailed(session));
       return _PushOutcome(
         entry: entry,
         revision: revision,
@@ -1915,6 +2009,13 @@ List<Override> deviceStateOverrides(SharedPreferences prefs) {
     accountDeletionOwedProvider.overrideWith(
       (ref) => prefs.getString(SyncService.accountDeletionOwedKey),
     ),
+    zeroPhotoPullWarningProvider.overrideWith(
+      (ref) => prefs.getBool(SyncService.zeroPhotoPullWarningKey) ?? false,
+    ),
+    localBackupBannerDismissedProvider.overrideWith(
+      (ref) =>
+          prefs.getBool(SyncService.localBackupBannerDismissedKey) ?? false,
+    ),
   ];
 }
 
@@ -2116,10 +2217,14 @@ final materialWriterProvider = Provider<MaterialWriter>((ref) {
   );
 });
 
-/// Set when a signed-in pull after `redownloadFromCloud()` returned zero
-/// remote photos while local photo files still exist on disk, so orphan sweep
-/// stays deferred rather than silently deleting local files.
+/// Persisted flag set when a signed-in pull after `redownloadFromCloud()`
+/// returned zero remote photos while local photo files still exist on disk, so
+/// orphan sweep stays deferred rather than silently deleting local files.
 final zeroPhotoPullWarningProvider = StateProvider<bool>((ref) => false);
+
+/// Persisted flag recording that the user dismissed the local-only backup
+/// setup banner on `AlbumScreen`.
+final localBackupBannerDismissedProvider = StateProvider<bool>((ref) => false);
 
 /// Aggregate live backup status across active (non-trashed) photos.
 class PhotoBackupSummary {
@@ -2258,7 +2363,8 @@ final trashedItemCountProvider = StreamProvider<int>((ref) {
   return db.trashDao.watchTrashedItemCount();
 });
 
-final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
+final StateNotifierProvider<SyncNotifier, SyncState>
+syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
   final photoPaths = ref.watch(photoPathsProvider);
   final photoEncryption = ref.watch(photoEncryptionProvider);
   final photoHealth = ref.watch(photoHealthServiceProvider);
@@ -2299,17 +2405,19 @@ final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
 
       // Guard POT-25 Scenario 5: if a cloud re-download deferred the orphan
       // sweep and Firestore returned zero photos while local photo files still
-      // exist on disk, keep the deferral and surface a warning rather than
+      // exist on disk, keep the deferral and persist a warning rather than
       // silently sweeping local photos.
       if (prefs.getBool(OrphanPhotoSweeper.deferSweepUntilSyncKey) == true) {
         final dbPhotos = await db.photosDao.getAllPhotos(includeTrashed: true);
         if (dbPhotos.isEmpty && await syncService.hasLocalPhotoFiles()) {
+          await prefs.setBool(SyncService.zeroPhotoPullWarningKey, true);
           if (!disposed) {
             ref.read(zeroPhotoPullWarningProvider.notifier).state = true;
           }
           return;
         }
       }
+      await prefs.remove(SyncService.zeroPhotoPullWarningKey);
       if (!disposed) {
         ref.read(zeroPhotoPullWarningProvider.notifier).state = false;
       }
@@ -2324,6 +2432,19 @@ final syncStateProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
         shouldAbort: () =>
             shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true,
       );
+      if (shouldStop() || prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+        return;
+      }
+      // Purge expired Recently Deleted items (> 30 days; active items never
+      // expire) and run automatic upgrade/sign-in backfill once per session.
+      try {
+        await ref.read(pieceWriterProvider).purgeExpiredTrash();
+      } catch (_) {}
+      if (!shouldStop()) {
+        unawaited(
+          ref.read(syncStateProvider.notifier).runAutoBackfillIfNeeded(),
+        );
+      }
     },
   );
 });

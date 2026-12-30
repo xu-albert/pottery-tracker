@@ -307,6 +307,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  /// Maps sanitized internal backup error codes to plain-English localized
+  /// messages (Clean UI Practice 3: the person's words, never raw codes).
+  static String _localizedBackupError(AppLocalizations l10n, String code) {
+    switch (code) {
+      case 'unavailable':
+      case 'network_error':
+      case 'network-request-failed':
+        return l10n.backupErrorOffline;
+      case 'timeout':
+      case 'retry-limit-exceeded':
+        return l10n.backupErrorTimeout;
+      case 'unreadable_no_cloud_copy':
+      case 'decryption_failed':
+        return l10n.backupErrorUnreadable;
+      case 'unauthorized':
+      case 'unauthenticated':
+      case 'permission-denied':
+        return l10n.backupErrorPermission;
+      case 'quota-exceeded':
+        return l10n.backupErrorQuota;
+      default:
+        return l10n.backupErrorGeneric;
+    }
+  }
+
   Widget _buildSyncTile(
     BuildContext context,
     WidgetRef ref,
@@ -321,9 +346,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
 
     final syncState = ref.watch(syncStateProvider);
-    final summary =
-        ref.watch(photoBackupSummaryProvider).valueOrNull ??
-        const PhotoBackupSummary();
+    final summaryAsync = ref.watch(photoBackupSummaryProvider);
+    final summaryLoading = summaryAsync.isLoading && !summaryAsync.hasValue;
+    final summary = summaryAsync.valueOrNull ?? const PhotoBackupSummary();
     final hasUnverifiedPhotos = summary.totalPhotos > 0 && !summary.allBackedUp;
 
     final pendingLabel = syncState.pendingCount > 0
@@ -357,6 +382,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (pendingLabel != null) {
           icon = Icons.cloud_upload;
           title = pendingLabel;
+        } else if (summaryLoading) {
+          icon = Icons.cloud_sync;
+          title = l10n.backupCheckingStatus;
         } else if (hasUnverifiedPhotos) {
           icon = summary.hasFailures ? Icons.cloud_off : Icons.cloud_upload;
           title = l10n.photosBackedUpCount(
@@ -367,14 +395,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           icon = Icons.cloud_done;
           title = l10n.syncBackedUp;
         }
-        if (summary.totalPhotos > 0 && !hasUnverifiedPhotos) {
-          subtitleLines.add(
-            l10n.photosBackedUpCount(
-              summary.backedUpCount,
-              summary.totalPhotos,
-            ),
-          );
-        } else if (summary.totalPhotos > 0 && pendingLabel != null) {
+        if (summary.totalPhotos > 0 &&
+            (!hasUnverifiedPhotos || pendingLabel != null)) {
           subtitleLines.add(
             l10n.photosBackedUpCount(
               summary.backedUpCount,
@@ -391,7 +413,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           );
         }
         if (summary.latestErrorCode != null && summary.hasFailures) {
-          subtitleLines.add(l10n.backupFailureReason(summary.latestErrorCode!));
+          subtitleLines.add(
+            _localizedBackupError(l10n, summary.latestErrorCode!),
+          );
         }
         if (summary.lastVerifiedAt != null) {
           subtitleLines.add(
@@ -432,6 +456,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (summary.failedCount > 0) {
           subtitleLines.add(l10n.backupFailedCount(summary.failedCount));
         }
+        if (summary.unrecoverableCount > 0) {
+          subtitleLines.add(
+            l10n.backupUnrecoverableCount(summary.unrecoverableCount),
+          );
+        }
+        if (summary.latestErrorCode != null && summary.hasFailures) {
+          subtitleLines.add(
+            _localizedBackupError(l10n, summary.latestErrorCode!),
+          );
+        }
         trailing = GestureDetector(
           onLongPress: () =>
               ref.read(syncStateProvider.notifier).syncNow(forceFullSync: true),
@@ -458,19 +492,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ListTile(
           leading: Icon(icon),
           title: Text(title),
-          subtitle: subtitle.isEmpty
-              ? null
-              : Text(subtitle, maxLines: 4, overflow: TextOverflow.ellipsis),
+          subtitle: subtitle.isEmpty ? null : Text(subtitle),
           trailing: trailing,
         ),
-        if (syncState.status != SyncStatus.syncing &&
-            syncState.status != SyncStatus.blocked &&
+        if (syncState.status != SyncStatus.blocked &&
             syncState.status != SyncStatus.disabled)
           ListTile(
+            enabled: syncState.status != SyncStatus.syncing,
             leading: const Icon(Icons.verified_user_outlined),
             title: Text(l10n.verifyAndBackUpAll),
-            onTap: () =>
-                ref.read(syncStateProvider.notifier).verifyAndBackUpAll(),
+            onTap: syncState.status == SyncStatus.syncing
+                ? null
+                : () =>
+                      ref.read(syncStateProvider.notifier).verifyAndBackUpAll(),
           ),
       ],
     );
