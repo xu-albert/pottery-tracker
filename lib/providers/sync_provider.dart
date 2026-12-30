@@ -616,7 +616,7 @@ class SyncNotifier extends StateNotifier<SyncState> {
     _syncing = true;
     try {
       if (await _claimOrBlock(session)) return;
-      await _syncService.runPhotoBackupBackfill(
+      final result = await _syncService.runPhotoBackupBackfill(
         session.uid,
         forceRetry: false,
         now: _clock.now(),
@@ -624,6 +624,11 @@ class SyncNotifier extends StateNotifier<SyncState> {
       );
       if (_canContinue(session)) {
         await _refreshPendingCount(session: session);
+        if (result.failed > 0) {
+          unawaited(_schedulePhotoRetry(session));
+        } else {
+          unawaited(_cancelPhotoRetryIfNoneFailed(session));
+        }
       }
     } catch (e, st) {
       if (_canContinue(session)) {
@@ -663,7 +668,7 @@ class SyncNotifier extends StateNotifier<SyncState> {
       await _syncService.checkServerReachability(session.uid);
       if (!_canContinue(session)) return;
       state = state.copyWith(status: SyncStatus.syncing);
-      await _syncService.runPhotoBackupBackfill(
+      final result = await _syncService.runPhotoBackupBackfill(
         session.uid,
         forceRetry: true,
         now: _clock.now(),
@@ -676,6 +681,11 @@ class SyncNotifier extends StateNotifier<SyncState> {
         status: SyncStatus.idle,
         pendingCount: pendingCount,
       );
+      if (result.failed > 0) {
+        unawaited(_schedulePhotoRetry(session));
+      } else {
+        unawaited(_cancelPhotoRetryIfNoneFailed(session));
+      }
     } catch (e, st) {
       await _publishFailure(
         e,

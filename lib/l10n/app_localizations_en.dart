@@ -828,11 +828,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String backupFailureReason(String code) {
-    return 'Last error: $code';
-  }
-
-  @override
   String get verifyAndBackUpAll => 'Verify & Back Up All';
 
   @override

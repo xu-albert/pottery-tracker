@@ -15,6 +15,7 @@ import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
 import 'package:pottery_tracker/providers/orphan_photo_sweeper_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
+import 'package:pottery_tracker/providers/piece_writer_provider.dart';
 import 'package:pottery_tracker/providers/splash_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/router/app_router.dart';
@@ -23,9 +24,56 @@ import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/piece_writer.dart';
 import 'package:pottery_tracker/services/sync_queue.dart';
+import 'package:pottery_tracker/services/sync_service.dart';
 import 'package:pottery_tracker/services/sync_trigger.dart';
 import 'package:pottery_tracker/services/telemetry_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _RecordingSyncNotifier extends SyncNotifier {
+  _RecordingSyncNotifier(Ref ref) : super(ref, SyncQueue(), _StubSyncService());
+
+  int retryCalls = 0;
+  bool? lastForceRetry;
+
+  @override
+  Future<void> retryPendingPhotoUploads({bool forceRetry = false}) async {
+    retryCalls++;
+    lastForceRetry = forceRetry;
+  }
+}
+
+class _StubSyncService implements SyncService {
+  @override
+  Future<String?> getLocalDataOwner() async => null;
+
+  @override
+  Future<bool> getDeviceContested() async => false;
+
+  @override
+  Future<Set<String>> pendingPhotoUploadIds() async => const <String>{};
+
+  @override
+  Future<DateTime?> getLastPulledAt(String uid) async => null;
+
+  @override
+  Future<void> checkServerReachability(String uid) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _RecordingPieceWriter implements PieceWriter {
+  int purgeCalls = 0;
+
+  @override
+  Future<int> purgeExpiredTrash({DateTime? now}) async {
+    purgeCalls++;
+    return 0;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
 
 void main() {
   late Directory docsDir;
@@ -291,6 +339,57 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
       }
+    },
+  );
+
+  testWidgets(
+    'PotteryTrackerApp triggers purgeExpiredTrash on launch/resume and '
+    'retryPendingPhotoUploads(forceRetry: true) on resume when unlocked',
+    (tester) async {
+      final sweeper = OrphanPhotoSweeper();
+      final recorder = _RecordingPieceWriter();
+      late _RecordingSyncNotifier syncNotifier;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+            pieceWriterProvider.overrideWithValue(recorder),
+            deviceLockedProvider.overrideWithValue(false),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: 'u1'),
+              ),
+            ),
+            syncStateProvider.overrideWith((ref) {
+              syncNotifier = _RecordingSyncNotifier(ref);
+              return syncNotifier;
+            }),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      expect(recorder.purgeCalls, 1);
+
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(syncNotifier.retryCalls, 1);
+      expect(syncNotifier.lastForceRetry, isTrue);
+      expect(recorder.purgeCalls, 2);
+
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }

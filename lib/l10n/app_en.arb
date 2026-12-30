@@ -519,13 +519,6 @@
       "count": { "type": "int" }
     }
   },
-  "backupFailureReason": "Last error: {code}",
-  "@backupFailureReason": {
-    "description": "Sanitized failure reason code shown in Backup & Recovery",
-    "placeholders": {
-      "code": { "type": "String" }
-    }
-  },
   "verifyAndBackUpAll": "Verify & Back Up All",
   "@verifyAndBackUpAll": { "description": "Manual action to verify and back up all photos" },
   "recentlyDeleted": "Recently Deleted",

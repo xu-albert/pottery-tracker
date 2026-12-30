@@ -29,6 +29,9 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_purgeExpiredTrash());
+    });
   }
 
   @override

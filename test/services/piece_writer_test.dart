@@ -520,6 +520,72 @@ void main() {
       expect(await queued(), [(SyncOperation.pushPhoto, 'a')]);
     });
   });
+
+  group('30-day Recently Deleted Trash', () {
+    test(
+      'deletePiece, restorePiece, deletePhoto, restorePhoto, permanentlyDelete, '
+      'and purgeExpiredTrash enqueue the right SyncTrigger operations',
+      () async {
+        final trashWriter = PieceWriter(
+          piecesDao: db.piecesDao,
+          photosDao: db.photosDao,
+          imageService: images,
+          syncTrigger: SyncTrigger(queue),
+          trashDao: db.trashDao,
+          photoBackupDao: db.photoBackupDao,
+          now: () => now,
+        );
+        await insertPiece('p1', coverPhotoId: 'ph1');
+        await insertPhoto('ph1', 'p1');
+        await queue.clear();
+
+        // Moving to Trash pushes piece + photo (trashedAt) without deleting files.
+        await trashWriter.deletePiece('p1');
+        expect(await queued(), [
+          (SyncOperation.pushPiece, 'p1'),
+          (SyncOperation.pushPhoto, 'ph1'),
+        ]);
+        verifyNever(() => images.deletePhotos(any()));
+
+        await queue.clear();
+        await trashWriter.restorePiece('p1');
+        expect(await queued(), [
+          (SyncOperation.pushPiece, 'p1'),
+          (SyncOperation.pushPhoto, 'ph1'),
+        ]);
+
+        // Standalone photo Trash + restore.
+        await queue.clear();
+        await trashWriter.deletePhoto(
+          pieceId: 'p1',
+          photoId: 'ph1',
+          coverPhotoId: 'ph1',
+        );
+        expect(await queued(), [
+          (SyncOperation.pushPhoto, 'ph1'),
+          (SyncOperation.pushPiece, 'p1'),
+        ]);
+        await queue.clear();
+        await trashWriter.restorePhoto('ph1');
+        expect(await queued(), [
+          (SyncOperation.pushPhoto, 'ph1'),
+          (SyncOperation.pushPiece, 'p1'),
+        ]);
+
+        // Permanent delete & 30-day expiry enqueue deletePhoto + deletePiece.
+        await trashWriter.deletePiece('p1');
+        await queue.clear();
+        final purged = await trashWriter.purgeExpiredTrash(
+          now: now.add(const Duration(days: 31)),
+        );
+        expect(purged, 1);
+        expect(await queued(), [
+          (SyncOperation.deletePhoto, 'ph1'),
+          (SyncOperation.deletePiece, 'p1'),
+        ]);
+      },
+    );
+  });
 }
 
 class _FailingQueue extends SyncQueue {

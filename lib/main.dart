@@ -26,15 +26,11 @@ import 'providers/sync_provider.dart';
 import 'providers/pieces_provider.dart';
 import 'providers/transfer_provider.dart';
 import 'services/encryption_key_service.dart';
-import 'services/image_service.dart';
 import 'services/orphan_photo_sweeper.dart';
 import 'services/photo_encryption_service.dart';
 import 'services/photo_health_service.dart';
 import 'services/photo_paths.dart';
-import 'services/piece_writer.dart';
-import 'services/sync_queue.dart';
 import 'services/sync_service.dart';
-import 'services/sync_trigger.dart';
 import 'services/telemetry_service.dart';
 
 void main() async {
@@ -459,23 +455,6 @@ Future<void> _runPotteryApp(AppDatabase db, {String? masterKey}) async {
       prefs: prefs,
     ),
   );
-
-  // Purge expired Recently Deleted items (> 30 days; active items never
-  // expire) when the device is unlocked and no wipe is owed.
-  final pendingWipe = prefs.getBool(SyncNotifier.pendingWipeKey) == true;
-  final deviceContested = prefs.getBool(SyncService.deviceContestedKey) == true;
-  if (!pendingWipe && !deviceContested) {
-    unawaited(
-      PieceWriter(
-        piecesDao: db.piecesDao,
-        photosDao: db.photosDao,
-        imageService: ImageService(),
-        syncTrigger: SyncTrigger(SyncQueue()),
-        trashDao: db.trashDao,
-        photoBackupDao: db.photoBackupDao,
-      ).purgeExpiredTrash().catchError((Object _) => 0),
-    );
-  }
 
   // Review-prompt session tracking
   final sessions = prefs.getInt('review_prompt_session_count') ?? 0;

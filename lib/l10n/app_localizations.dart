@@ -1492,12 +1492,6 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 photo unreadable on this device} other{{count} photos unreadable on this device}}'**
   String backupUnrecoverableCount(int count);
 
-  /// Sanitized failure reason code shown in Backup & Recovery
-  ///
-  /// In en, this message translates to:
-  /// **'Last error: {code}'**
-  String backupFailureReason(String code);
-
   /// Manual action to verify and back up all photos
   ///
   /// In en, this message translates to:

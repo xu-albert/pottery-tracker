@@ -806,158 +806,243 @@ void main() {
     expect(await dbA.trashDao.getAllTrashedPhotos(), isEmpty);
   });
 
-  test(
-    '(e) legacy-client corrupt download rejection, dynamic Trash count stream, '
-    'Trash lifecycle races (updatedAt, standalone photo preservation, cover '
-    'restore), and pull-before-backfill remote preservation',
-    () async {
-      final pathsA = PhotoPaths(docsDirA.path);
-      final t0 = DateTime.utc(2026, 2, 1, 10, 0);
-      var clockNow = t0;
-      final queueA = SyncQueue();
-      final triggerA = SyncTrigger(queueA);
-      final writerA = PieceWriter(
-        piecesDao: dbA.piecesDao,
-        photosDao: dbA.photosDao,
-        imageService: ImageService(),
-        syncTrigger: triggerA,
-        trashDao: dbA.trashDao,
-        photoBackupDao: dbA.photoBackupDao,
-        now: () => clockNow,
-      );
+  test('(e) legacy-client corrupt download rejection, dynamic Trash count stream, '
+      'Trash lifecycle races (updatedAt, standalone photo preservation, cover '
+      'restore), and pull-before-backfill remote preservation', () async {
+    final pathsA = PhotoPaths(docsDirA.path);
+    final t0 = DateTime.utc(2026, 2, 1, 10, 0);
+    var clockNow = t0;
+    final queueA = SyncQueue();
+    final triggerA = SyncTrigger(queueA);
+    final writerA = PieceWriter(
+      piecesDao: dbA.piecesDao,
+      photosDao: dbA.photosDao,
+      imageService: ImageService(),
+      syncTrigger: triggerA,
+      trashDao: dbA.trashDao,
+      photoBackupDao: dbA.photoBackupDao,
+      now: () => clockNow,
+    );
 
-      // 1. TrashDao.watchTrashedItemCount dynamically updates across multiple
-      //    deletes, restores, and Empty Trash (no asyncExpand freeze).
-      final counts = <int>[];
-      final sub = dbA.trashDao.watchTrashedItemCount().listen(counts.add);
-      addTearDown(sub.cancel);
+    // 1. TrashDao.watchTrashedItemCount dynamically updates across multiple
+    //    deletes, restores, and Empty Trash (no asyncExpand freeze).
+    final counts = <int>[];
+    final sub = dbA.trashDao.watchTrashedItemCount().listen(counts.add);
+    addTearDown(sub.cancel);
 
-      await dbA.piecesDao.insertPiece(
-        PiecesCompanion.insert(
-          id: 'p-race',
-          title: const Value('Race Bowl'),
-          coverPhotoId: const Value('ph-main'),
-          createdAt: t0,
-          updatedAt: t0,
-        ),
-      );
-      await dbA.photosDao.insertPhoto(
-        PhotosCompanion.insert(
-          id: 'ph-main',
-          pieceId: 'p-race',
-          localPath: PhotoPaths.relativeMainPath('p-race', 'ph-main'),
-          dateTaken: t0,
-          createdAt: t0,
-          sortOrder: const Value(1),
-        ),
-      );
-      await dbA.photosDao.insertPhoto(
-        PhotosCompanion.insert(
-          id: 'ph-old-deleted',
-          pieceId: 'p-race',
-          localPath: PhotoPaths.relativeMainPath('p-race', 'ph-old-deleted'),
-          dateTaken: t0,
-          createdAt: t0,
-          sortOrder: const Value(0),
-        ),
-      );
-
-      // Delete standalone photo at t0 + 1h, then delete piece at t0 + 2h.
-      clockNow = t0.add(const Duration(hours: 1));
-      await writerA.deletePhoto(
+    await dbA.piecesDao.insertPiece(
+      PiecesCompanion.insert(
+        id: 'p-race',
+        title: const Value('Race Bowl'),
+        coverPhotoId: const Value('ph-main'),
+        createdAt: t0,
+        updatedAt: t0,
+      ),
+    );
+    await dbA.photosDao.insertPhoto(
+      PhotosCompanion.insert(
+        id: 'ph-main',
         pieceId: 'p-race',
-        photoId: 'ph-old-deleted',
-        coverPhotoId: 'ph-main',
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-
-      clockNow = t0.add(const Duration(hours: 2));
-      await writerA.deletePiece('p-race');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-
-      // Piece updatedAt moved for mid-pull guard, and pre-existing standalone
-      // photo_trash kept its earlier trashedAt.
-      final trashedPiece = (await dbA.piecesDao.getPieceById('p-race'))!;
-      expect(trashedPiece.updatedAt.toUtc(), t0.add(const Duration(hours: 2)));
-      final oldPhotoTrash = (await dbA.trashDao.getPhotoTrashEntry(
-        'ph-old-deleted',
-      ))!;
-      expect(oldPhotoTrash.trashedAt.toUtc(), t0.add(const Duration(hours: 1)));
-
-      // Restore piece at t0 + 3h: ph-main restores, ph-old-deleted stays trashed!
-      clockNow = t0.add(const Duration(hours: 3));
-      await writerA.restorePiece('p-race');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-
-      expect(await dbA.trashDao.isPhotoTrashed('ph-main'), isFalse);
-      expect(await dbA.trashDao.isPhotoTrashed('ph-old-deleted'), isTrue);
-      expect(
-        (await dbA.piecesDao.getPieceById('p-race'))!.updatedAt.toUtc(),
-        t0.add(const Duration(hours: 3)),
-      );
-
-      // Deleting the only active photo clears coverPhotoId; restoring it
-      // restores coverPhotoId too.
-      await writerA.deletePhoto(
+        localPath: PhotoPaths.relativeMainPath('p-race', 'ph-main'),
+        dateTaken: t0,
+        createdAt: t0,
+        sortOrder: const Value(1),
+      ),
+    );
+    await dbA.photosDao.insertPhoto(
+      PhotosCompanion.insert(
+        id: 'ph-old-deleted',
         pieceId: 'p-race',
-        photoId: 'ph-main',
-        coverPhotoId: 'ph-main',
-      );
-      expect(
-        (await dbA.piecesDao.getPieceById('p-race'))!.coverPhotoId,
-        isNull,
-      );
-      await writerA.restorePhoto('ph-main');
-      expect(
-        (await dbA.piecesDao.getPieceById('p-race'))!.coverPhotoId,
-        'ph-main',
-      );
+        localPath: PhotoPaths.relativeMainPath('p-race', 'ph-old-deleted'),
+        dateTaken: t0,
+        createdAt: t0,
+        sortOrder: const Value(0),
+      ),
+    );
 
-      // Empty trash clears remaining standalone photo and stream emits 0.
-      await writerA.emptyTrash();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(counts.contains(1), isTrue);
-      expect(counts.last, 0);
+    // Delete standalone photo at t0 + 1h, then delete piece at t0 + 2h.
+    clockNow = t0.add(const Duration(hours: 1));
+    await writerA.deletePhoto(
+      pieceId: 'p-race',
+      photoId: 'ph-old-deleted',
+      coverPhotoId: 'ph-main',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      // 2. Corrupt non-JPEG cloud object is rejected by _downloadPhoto and
-      //    never written into a valid-HMAC PTE1 envelope.
-      const corruptPath = 'users/$_uid/photos/p-bad/ph-bad.jpg';
-      await storage
-          .ref(corruptPath)
-          .putData(
-            Uint8List.fromList(List.filled(150, 0x55)), // non-JPEG
-            SettableMetadata(contentType: 'image/jpeg'),
-          );
-      final corruptUrl = await storage.ref(corruptPath).getDownloadURL();
-      await dbA.piecesDao.insertPiece(
-        PiecesCompanion.insert(
-          id: 'p-bad',
-          title: const Value('Corrupt Cloud'),
-          createdAt: t0,
-          updatedAt: t0,
+    clockNow = t0.add(const Duration(hours: 2));
+    await writerA.deletePiece('p-race');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Piece updatedAt moved for mid-pull guard, and pre-existing standalone
+    // photo_trash kept its earlier trashedAt.
+    final trashedPiece = (await dbA.piecesDao.getPieceById('p-race'))!;
+    expect(trashedPiece.updatedAt.toUtc(), t0.add(const Duration(hours: 2)));
+    final oldPhotoTrash = (await dbA.trashDao.getPhotoTrashEntry(
+      'ph-old-deleted',
+    ))!;
+    expect(oldPhotoTrash.trashedAt.toUtc(), t0.add(const Duration(hours: 1)));
+
+    // Restore piece at t0 + 3h: ph-main restores, ph-old-deleted stays trashed!
+    clockNow = t0.add(const Duration(hours: 3));
+    await writerA.restorePiece('p-race');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(await dbA.trashDao.isPhotoTrashed('ph-main'), isFalse);
+    expect(await dbA.trashDao.isPhotoTrashed('ph-old-deleted'), isTrue);
+    expect(
+      (await dbA.piecesDao.getPieceById('p-race'))!.updatedAt.toUtc(),
+      t0.add(const Duration(hours: 3)),
+    );
+
+    // Deleting the only active photo clears coverPhotoId; restoring it
+    // restores coverPhotoId too.
+    await writerA.deletePhoto(
+      pieceId: 'p-race',
+      photoId: 'ph-main',
+      coverPhotoId: 'ph-main',
+    );
+    expect((await dbA.piecesDao.getPieceById('p-race'))!.coverPhotoId, isNull);
+    await writerA.restorePhoto('ph-main');
+    expect(
+      (await dbA.piecesDao.getPieceById('p-race'))!.coverPhotoId,
+      'ph-main',
+    );
+
+    // Empty trash clears remaining standalone photo and stream emits 0.
+    await writerA.emptyTrash();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(counts.contains(1), isTrue);
+    expect(counts.last, 0);
+
+    // 2. Corrupt non-JPEG cloud object is rejected by _downloadPhoto and
+    //    never written into a valid-HMAC PTE1 envelope.
+    const corruptPath = 'users/$_uid/photos/p-bad/ph-bad.jpg';
+    await storage
+        .ref(corruptPath)
+        .putData(
+          Uint8List.fromList(List.filled(150, 0x55)), // non-JPEG
+          SettableMetadata(contentType: 'image/jpeg'),
+        );
+    final corruptUrl = await storage.ref(corruptPath).getDownloadURL();
+    await dbA.piecesDao.insertPiece(
+      PiecesCompanion.insert(
+        id: 'p-bad',
+        title: const Value('Corrupt Cloud'),
+        createdAt: t0,
+        updatedAt: t0,
+      ),
+    );
+    await dbA.photosDao.insertPhoto(
+      PhotosCompanion.insert(
+        id: 'ph-bad',
+        pieceId: 'p-bad',
+        localPath: PhotoPaths.relativeMainPath('p-bad', 'ph-bad'),
+        cloudUrl: Value(corruptUrl),
+        dateTaken: t0,
+        createdAt: t0,
+      ),
+    );
+
+    final syncA = SyncService(
+      dbA,
+      firestore,
+      storage,
+      photoPaths: pathsA,
+      photoEncryption: encA,
+      compress: fakeThumbCompressor,
+    );
+    await syncA.pullChangedSince(_uid);
+    expect(pathsA.mainFile('p-bad', 'ph-bad').existsSync(), isFalse);
+
+    // 3. SyncNotifier.verifyAndBackUpAll() pulls newer remote edits BEFORE
+    //    backfill runs, arms per-photo backoff retry on failure, and
+    //    deleteAllData() purges trashed pieces, photos, and Storage blobs.
+    final remotePieceId = 'p-remote-edit';
+    final remotePhotoId = 'ph-remote-edit';
+    final validJpeg = makeValidJpegBytes(length: 300, seed: 55);
+    await dbA.piecesDao.insertPiece(
+      PiecesCompanion.insert(
+        id: remotePieceId,
+        title: const Value('Stale Local Title'),
+        createdAt: t0,
+        updatedAt: t0,
+      ),
+    );
+    pathsA.mainFile(remotePieceId, remotePhotoId)
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(encA.encrypt(validJpeg));
+    await dbA.photosDao.insertPhoto(
+      PhotosCompanion.insert(
+        id: remotePhotoId,
+        pieceId: remotePieceId,
+        localPath: PhotoPaths.relativeMainPath(remotePieceId, remotePhotoId),
+        dateTaken: t0,
+        createdAt: t0,
+      ),
+    );
+
+    // Remote already holds a newer title for the piece.
+    await firestore.doc('users/$_uid/pieces/$remotePieceId').set({
+      'title': 'Newer Remote Title',
+      'isArchived': false,
+      'createdAt': t0,
+      'updatedAt': t0.add(const Duration(minutes: 5)),
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWithValue(dbA),
+        photoPathsProvider.overrideWithValue(pathsA),
+        photoEncryptionProvider.overrideWithValue(encA),
+        photoHealthServiceProvider.overrideWithValue(
+          PhotoHealthService(isFirebaseReady: () => false),
         ),
-      );
-      await dbA.photosDao.insertPhoto(
-        PhotosCompanion.insert(
-          id: 'ph-bad',
-          pieceId: 'p-bad',
-          localPath: PhotoPaths.relativeMainPath('p-bad', 'ph-bad'),
-          cloudUrl: Value(corruptUrl),
-          dateTaken: t0,
-          createdAt: t0,
+        authProvider.overrideWith(
+          (_) => AuthNotifier.withState(
+            const AuthState(status: AuthStatus.authenticated, uid: _uid),
+          ),
         ),
-      );
+        syncServiceProvider.overrideWithValue(syncA),
+      ],
+    );
+    addTearDown(container.dispose);
 
-      final syncA = SyncService(
-        dbA,
-        firestore,
-        storage,
-        photoPaths: pathsA,
-        photoEncryption: encA,
-        compress: fakeThumbCompressor,
-      );
-      await syncA.pullChangedSince(_uid);
-      expect(pathsA.mainFile('p-bad', 'ph-bad').existsSync(), isFalse);
-    },
-  );
+    // First trigger transient failure during verifyAndBackUpAll so backoff
+    // timer is armed via earliestFailedPhotoRetryAt / getDueRetryPhotoIds.
+    final remoteStoragePath =
+        'users/$_uid/photos/$remotePieceId/$remotePhotoId.jpg';
+    storage.remainingPutFailures[remoteStoragePath] = 5;
+    await container.read(syncStateProvider.notifier).verifyAndBackUpAll();
+
+    // Pull ran first, preserving the newer remote title instead of overwriting it!
+    expect(
+      (await dbA.piecesDao.getPieceById(remotePieceId))!.title,
+      'Newer Remote Title',
+    );
+    expect(
+      (await firestore.doc('users/$_uid/pieces/$remotePieceId').get())
+          .data()?['title'],
+      'Newer Remote Title',
+    );
+    expect(await syncA.earliestFailedPhotoRetryAt(), isNotNull);
+
+    // Clear transient failures; second verifyAndBackUpAll succeeds and uploads the photo.
+    storage.remainingPutFailures[remoteStoragePath] = 0;
+    await container.read(syncStateProvider.notifier).verifyAndBackUpAll();
+    expect(storage.storedDataMap.containsKey(remoteStoragePath), isTrue);
+
+    // Trash the piece, then run deleteAllData(): trashed piece, photo, and
+    // Cloud Storage blob are all purged completely.
+    await writerA.deletePiece(remotePieceId);
+    final deleteResult = await container
+        .read(syncStateProvider.notifier)
+        .deleteAllData();
+    expect(
+      deleteResult,
+      anyOf(DeleteAllDataResult.deleted, DeleteAllDataResult.accountSurvived),
+    );
+    expect(await dbA.piecesDao.getPieceById(remotePieceId), isNull);
+    expect(await dbA.trashDao.getAllTrashedPieces(), isEmpty);
+    expect(storage.storedDataMap.containsKey(remoteStoragePath), isFalse);
+  });
 }
