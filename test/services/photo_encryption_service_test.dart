@@ -213,12 +213,18 @@ void main() {
     });
 
     test('canReadFileSync distinguishes readable, wrong-key, tampered, '
-        'plaintext, and missing files', () async {
+        '0-byte, plaintext, and missing files', () async {
       final service = PhotoEncryptionService(masterKey: masterKey);
+      final passthrough = PhotoEncryptionService.passthrough();
       final wrong = PhotoEncryptionService(masterKey: otherKey);
       final plainBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
 
       final missing = File(p.join(tempDir.path, 'missing.jpg'));
+      final dirAsFile = File(tempDir.path);
+      final emptyFile = File(p.join(tempDir.path, 'empty.jpg'))
+        ..writeAsBytesSync(const []);
+      final emptyEnc = File(p.join(tempDir.path, 'empty_enc.jpg'))
+        ..writeAsBytesSync(service.encrypt(Uint8List(0)));
       final plainFile = File(p.join(tempDir.path, 'plain.jpg'))
         ..writeAsBytesSync(plainBytes);
       final validEnc = File(p.join(tempDir.path, 'valid.jpg'))
@@ -231,10 +237,34 @@ void main() {
         ..writeAsBytesSync(tamperedBytes);
 
       expect(service.canReadFileSync(missing), isFalse);
+      expect(service.canReadFileSync(dirAsFile), isFalse);
+      expect(service.canReadFileSync(emptyFile), isFalse);
+      expect(passthrough.canReadFileSync(emptyFile), isFalse);
+      expect(service.canReadFileSync(emptyEnc), isFalse);
       expect(service.canReadFileSync(plainFile), isTrue);
       expect(service.canReadFileSync(validEnc), isTrue);
       expect(service.canReadFileSync(otherKeyEnc), isFalse);
       expect(service.canReadFileSync(tamperedEnc), isFalse);
+
+      // Isolate-offloaded batch check matches sync check across all file states.
+      expect(
+        await service.canReadFiles([
+          missing,
+          dirAsFile,
+          emptyFile,
+          emptyEnc,
+          plainFile,
+          validEnc,
+          otherKeyEnc,
+          tamperedEnc,
+        ]),
+        [false, false, false, false, true, true, false, false],
+      );
+      expect(await passthrough.canReadFiles([emptyFile, plainFile, validEnc]), [
+        false,
+        true,
+        false,
+      ]);
     });
 
     test('migratePlaintextPhotos encrypts legacy JPEGs atomically, is '

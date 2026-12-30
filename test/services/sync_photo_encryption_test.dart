@@ -11,7 +11,9 @@ import 'package:pottery_tracker/services/encryption_key_service.dart';
 import 'package:pottery_tracker/services/image_service.dart';
 import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
+import 'package:pottery_tracker/services/sync_queue.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
+import 'package:pottery_tracker/widgets/encrypted_file_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -197,6 +199,267 @@ void main() {
 
     expect(photoEncryption.canReadFileSync(mainFile), isTrue);
     expect(await photoEncryption.readPhotoBytes(mainFile), equals(sampleJpeg));
+  });
+
+  test('downloadMissingPhotos heals a 0-byte local main photo from Cloud '
+      'Storage and encrypts it at rest', () async {
+    final remotePath = SyncService.photoStoragePath(uid, 'piece-1', 'photo-1');
+    final remoteRef = storage.ref(remotePath);
+    await remoteRef.putData(sampleJpeg);
+    final url = await remoteRef.getDownloadURL();
+    await seedPieceAndPhoto(cloudUrl: url);
+
+    final mainFile = photoPaths.mainFile('piece-1', 'photo-1');
+    mainFile.parent.createSync(recursive: true);
+    mainFile.writeAsBytesSync(const []);
+    expect(mainFile.lengthSync(), 0);
+    expect(photoEncryption.canReadFileSync(mainFile), isFalse);
+
+    final sync = SyncService(
+      db,
+      firestore,
+      storage,
+      photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => sampleThumb,
+    );
+
+    await sync.pullChangedSince(uid);
+
+    expect(photoEncryption.canReadFileSync(mainFile), isTrue);
+    expect(PhotoEncryptionService.isEncryptedFileSync(mainFile), isTrue);
+    expect(await photoEncryption.readPhotoBytes(mainFile), equals(sampleJpeg));
+    final thumbFile = photoPaths.thumbnailFile('piece-1', 'photo-1');
+    expect(photoEncryption.canReadFileSync(thumbFile), isTrue);
+    expect(
+      await photoEncryption.readPhotoBytes(thumbFile),
+      equals(sampleThumb),
+    );
+  });
+
+  test('repairPresentLocalPhoto regenerates a 0-byte local thumbnail from an '
+      'intact encrypted main photo', () async {
+    final remotePath = SyncService.photoStoragePath(uid, 'piece-1', 'photo-1');
+    final remoteRef = storage.ref(remotePath);
+    await remoteRef.putData(sampleJpeg);
+    final url = await remoteRef.getDownloadURL();
+    await seedPieceAndPhoto(cloudUrl: url);
+
+    final mainFile = photoPaths.mainFile('piece-1', 'photo-1');
+    mainFile.parent.createSync(recursive: true);
+    mainFile.writeAsBytesSync(photoEncryption.encrypt(sampleJpeg));
+    final thumbFile = photoPaths.thumbnailFile('piece-1', 'photo-1')
+      ..writeAsBytesSync(const []);
+    expect(photoEncryption.canReadFileSync(thumbFile), isFalse);
+
+    final sync = SyncService(
+      db,
+      firestore,
+      storage,
+      photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => sampleThumb,
+    );
+
+    await sync.pullChangedSince(uid);
+
+    expect(photoEncryption.canReadFileSync(thumbFile), isTrue);
+    expect(PhotoEncryptionService.isEncryptedFileSync(thumbFile), isTrue);
+    expect(
+      await photoEncryption.readPhotoBytes(thumbFile),
+      equals(sampleThumb),
+    );
+  });
+
+  test('uploadPhotoFile, fullUploadEntries, and pendingPhotoUploadIds skip '
+      '0-byte and wrong-key PTE1 files so orphaned Cloud Storage backups are '
+      'never overwritten before healing', () async {
+    final remotePath = SyncService.photoStoragePath(uid, 'piece-1', 'photo-1');
+    final remoteRef = storage.ref(remotePath);
+    await remoteRef.putData(sampleJpeg);
+    await seedPieceAndPhoto(
+      pieceId: 'piece-1',
+      photoId: 'photo-1',
+      cloudUrl: null,
+    );
+    await seedPieceAndPhoto(
+      pieceId: 'piece-2',
+      photoId: 'photo-2',
+      cloudUrl: null,
+    );
+
+    final emptyMain = photoPaths.mainFile('piece-1', 'photo-1')
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync(const []);
+    final wrongEnc = PhotoEncryptionService(masterKey: otherKey);
+    final wrongMain = photoPaths.mainFile('piece-2', 'photo-2')
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+
+    final sync = SyncService(
+      db,
+      firestore,
+      storage,
+      photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => sampleThumb,
+    );
+
+    expect(await sync.pendingPhotoUploadIds(), isEmpty);
+    final fullEntries = await sync.fullUploadEntries(uid);
+    expect(
+      fullEntries.where((e) => e.operation == SyncOperation.pushPhotoFile),
+      isEmpty,
+    );
+
+    // Calling uploadPhotoFile directly must not overwrite Storage or throw.
+    await sync.uploadPhotoFile(uid, 'photo-1');
+    await sync.uploadPhotoFile(uid, 'photo-2');
+    expect(await remoteRef.getData(), equals(sampleJpeg));
+    expect(wrongMain.existsSync(), isTrue);
+
+    // Pulling heals the 0-byte photo from the intact canonical Storage object.
+    await sync.pullChangedSince(uid);
+    expect(photoEncryption.canReadFileSync(emptyMain), isTrue);
+    expect(await photoEncryption.readPhotoBytes(emptyMain), equals(sampleJpeg));
+  });
+
+  test('downloadMissingPhotos rejects empty 0-byte Cloud Storage downloads '
+      'without writing an unreadable PTE1 envelope', () async {
+    final remotePath = SyncService.photoStoragePath(uid, 'piece-1', 'photo-1');
+    final remoteRef = storage.ref(remotePath);
+    await remoteRef.putData(Uint8List(0));
+    final url = await remoteRef.getDownloadURL();
+    await seedPieceAndPhoto(cloudUrl: url);
+
+    final sync = SyncService(
+      db,
+      firestore,
+      storage,
+      photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
+    );
+
+    await sync.pullChangedSince(uid);
+
+    final mainFile = photoPaths.mainFile('piece-1', 'photo-1');
+    expect(mainFile.existsSync(), isFalse);
+  });
+
+  test('repairPresentLocalPhoto clears thumbnailPath when regenerating a '
+      '0-byte thumbnail fails', () async {
+    await seedPieceAndPhoto(cloudUrl: 'https://example.com/photo-1.jpg');
+    final mainFile = photoPaths.mainFile('piece-1', 'photo-1')
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync(photoEncryption.encrypt(sampleJpeg));
+    photoPaths.thumbnailFile('piece-1', 'photo-1').writeAsBytesSync(const []);
+    expect(mainFile.existsSync(), isTrue);
+
+    final sync = SyncService(
+      db,
+      firestore,
+      storage,
+      photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => Uint8List(0),
+    );
+
+    await sync.pullChangedSince(uid);
+
+    final row = await db.photosDao.getPhotoById('photo-1');
+    expect(row!.thumbnailPath, isNull);
+  });
+
+  test('in-place healing invalidates EncryptedFileImage equality and '
+      'thumbnail regeneration re-emits on Drift photo streams', () async {
+    final remotePath = SyncService.photoStoragePath(uid, 'piece-1', 'photo-1');
+    final remoteRef = storage.ref(remotePath);
+    await remoteRef.putData(sampleJpeg);
+    final url = await remoteRef.getDownloadURL();
+    await seedPieceAndPhoto(cloudUrl: url);
+
+    // 1. Same-size wrong-key PTE1 main file healed in place by _downloadPhoto.
+    final wrongEnc = PhotoEncryptionService(masterKey: otherKey);
+    final mainFile = photoPaths.mainFile('piece-1', 'photo-1')
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+    final preHealModified = mainFile.lastModifiedSync();
+    final beforeHeal = EncryptedFileImage(
+      mainFile,
+      encryption: photoEncryption,
+    );
+
+    final sync = SyncService(
+      db,
+      firestore,
+      storage,
+      photoPaths: photoPaths,
+      photoEncryption: photoEncryption,
+      compress:
+          (
+            _, {
+            int quality = 60,
+            int minWidth = 300,
+            int minHeight = 300,
+          }) async => sampleThumb,
+    );
+
+    await sync.pullChangedSince(uid);
+
+    // Pin mtime back to its pre-heal value so equality must break via
+    // EncryptedFileImage.invalidatePath rather than timestamp drift alone.
+    mainFile.setLastModifiedSync(preHealModified);
+    final afterHeal = EncryptedFileImage(mainFile, encryption: photoEncryption);
+    expect(afterHeal, isNot(equals(beforeHeal)));
+
+    // 2. Replacing a 0-byte thumbnail in place triggers a Drift stream emission.
+    final thumbFile = photoPaths.thumbnailFile('piece-1', 'photo-1')
+      ..writeAsBytesSync(const []);
+    final beforeThumbHeal = EncryptedFileImage(
+      thumbFile,
+      encryption: photoEncryption,
+    );
+    final emissions = <List<Photo>>[];
+    final sub = db.photosDao
+        .watchPhotosForPiece('piece-1')
+        .listen(emissions.add);
+    addTearDown(sub.cancel);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final countBefore = emissions.length;
+
+    await sync.pullChangedSince(uid);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(emissions.length, greaterThan(countBefore));
+    final afterThumbHeal = EncryptedFileImage(
+      thumbFile,
+      encryption: photoEncryption,
+    );
+    expect(afterThumbHeal, isNot(equals(beforeThumbHeal)));
   });
 
   test('repairPresentLocalPhoto decrypts main file to regenerate missing '

@@ -18,6 +18,7 @@ import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/router/app_router.dart';
 import 'package:pottery_tracker/services/auth_service.dart';
 import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
+import 'package:pottery_tracker/services/photo_encryption_service.dart';
 import 'package:pottery_tracker/services/photo_health_service.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
 import 'package:pottery_tracker/services/sync_service.dart';
@@ -311,6 +312,97 @@ void main() {
         expect(doc.exists, isTrue);
         expect(doc.data()!['trigger'], 'startup');
         expect(doc.data()!['repairedCount'], 3);
+      },
+    );
+
+    test(
+      'forwards photoEncryption to PhotoHealthService so wrong-key PTE1 files '
+      'are reported as missingLocal on startup',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          SyncService.localDataOwnerKey: 'owner-1',
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final db = AppDatabase(NativeDatabase.memory());
+        final docs = Directory.systemTemp.createTempSync('startup_enc_health_');
+        addTearDown(() async {
+          await db.close();
+          if (docs.existsSync()) docs.deleteSync(recursive: true);
+        });
+
+        final activeEnc = PhotoEncryptionService(
+          masterKey: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+        );
+        final wrongEnc = PhotoEncryptionService(
+          masterKey: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4',
+        );
+        final sampleJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]);
+        final now = DateTime.utc(2026, 12, 30);
+        final photoPaths = PhotoPaths(docs.path);
+
+        await db.piecesDao.insertPiece(
+          PiecesCompanion.insert(id: 'p1', createdAt: now, updatedAt: now),
+        );
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'ph-ok',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'ph-ok'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        photoPaths.mainFile('p1', 'ph-ok')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(activeEnc.encrypt(sampleJpeg));
+
+        await db.photosDao.insertPhoto(
+          PhotosCompanion.insert(
+            id: 'ph-wrong',
+            pieceId: 'p1',
+            localPath: PhotoPaths.relativeMainPath('p1', 'ph-wrong'),
+            dateTaken: now,
+            createdAt: now,
+          ),
+        );
+        photoPaths.mainFile('p1', 'ph-wrong')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(wrongEnc.encrypt(sampleJpeg));
+
+        final firestore = FakeFirebaseFirestore();
+        final health = PhotoHealthService(
+          isFirebaseReady: () => true,
+          telemetry: TelemetryService(isFirebaseReady: () => false),
+          logAnalyticsEvent: (_, _) {},
+          firestore: firestore,
+          packageInfoLoader: () async => PackageInfo(
+            appName: 'Potter Journal',
+            packageName: 'com.albertxu.potterytracker',
+            version: '1.2.6',
+            buildNumber: '31',
+          ),
+          platformResolver: () => 'ios',
+        );
+
+        final snapshot = await reportStartupPhotoHealth(
+          db: db,
+          photoPaths: photoPaths,
+          repairedCount: 0,
+          prefs: prefs,
+          photoEncryption: activeEnc,
+          photoHealth: health,
+          currentUid: () => 'owner-1',
+        );
+
+        expect(snapshot!.presentLocal, 1);
+        expect(snapshot.missingLocal, 1);
+        expect(snapshot.allVisible, isFalse);
+        final doc = await firestore
+            .doc('users/owner-1/diagnostics/photo_health')
+            .get();
+        expect(doc.data()!['presentLocal'], 1);
+        expect(doc.data()!['missingLocal'], 1);
+        expect(doc.data()!['allVisible'], isFalse);
       },
     );
 

@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/database.dart';
 import '../database/transfer_key_backup.dart';
+import '../widgets/encrypted_file_image.dart';
 import 'encryption_key_service.dart';
 import 'image_service.dart' show CompressFunction;
 import 'orphan_photo_sweeper.dart';
@@ -686,12 +687,13 @@ class SyncService {
     if (photo == null || photo.cloudUrl != null) return;
     final paths = await _resolvePhotoPaths();
     final file = paths.resolveMainFile(photo);
-    if (!file.existsSync()) return;
+    if (!_photoEncryption.canReadFileSync(file)) return;
 
     final ref = _storage.ref(photoStoragePath(uid, photo.pieceId, photoId));
     // Decrypt in memory so Cloud Storage receives standard JPEG bytes while
     // local files stay encrypted at rest.
     final plainBytes = await _photoEncryption.readPhotoBytes(file);
+    if (plainBytes.isEmpty) return;
     await ref.putData(plainBytes, SettableMetadata(contentType: 'image/jpeg'));
     if (await _db.photosDao.getPhotoById(photoId) == null) {
       await _cleanupOrphanUploadedPhoto(ref);
@@ -985,7 +987,8 @@ class SyncService {
       entries.add(
         SyncQueueEntry(operation: SyncOperation.pushPhoto, entityId: photo.id),
       );
-      if (photo.cloudUrl == null && paths.resolveMainFile(photo).existsSync()) {
+      if (photo.cloudUrl == null &&
+          _photoEncryption.canReadFileSync(paths.resolveMainFile(photo))) {
         entries.add(
           SyncQueueEntry(
             operation: SyncOperation.pushPhotoFile,
@@ -1601,7 +1604,7 @@ class SyncService {
     final thumbRel = PhotoPaths.relativeThumbnailPath(pieceId, doc.id);
     final hasThumb =
         paths.documentsPath != null &&
-        paths.thumbnailFile(pieceId, doc.id).existsSync();
+        _photoEncryption.canReadFileSync(paths.thumbnailFile(pieceId, doc.id));
 
     await _db.photosDao.insertPhoto(
       PhotosCompanion(
@@ -1740,7 +1743,8 @@ class SyncService {
     final photos = await _db.select(_db.photos).get();
     return {
       for (final photo in photos)
-        if (photo.cloudUrl == null && paths.resolveMainFile(photo).existsSync())
+        if (photo.cloudUrl == null &&
+            _photoEncryption.canReadFileSync(paths.resolveMainFile(photo)))
           photo.id,
     };
   }
@@ -1803,6 +1807,7 @@ class SyncService {
     try {
       await tmp.writeAsBytes(bytes, flush: true);
       tmp.renameSync(target.path);
+      EncryptedFileImage.invalidatePath(target.path);
     } catch (_) {
       try {
         if (tmp.existsSync()) tmp.deleteSync();
@@ -1870,8 +1875,12 @@ class SyncService {
       return;
     }
 
-    final nextThumb = thumbFile.existsSync() ? relThumb : null;
-    if (photo.localPath != relMain || photo.thumbnailPath != nextThumb) {
+    final nextThumb = _photoEncryption.canReadFileSync(thumbFile)
+        ? relThumb
+        : null;
+    if (createdThumb ||
+        photo.localPath != relMain ||
+        photo.thumbnailPath != nextThumb) {
       await _db.photosDao.updatePhoto(
         PhotosCompanion(
           id: Value(photo.id),
@@ -1911,7 +1920,12 @@ class SyncService {
       try {
         final urlRef = _storage.refFromURL(photo.cloudUrl!);
         resolvedRef = urlRef;
-        data = await _fetchStorageBytes(urlRef, photo.id);
+        final fetched = await _fetchStorageBytes(urlRef, photo.id);
+        if (fetched != null && fetched.isNotEmpty) {
+          data = fetched;
+        } else if (fetched != null) {
+          primaryError = StateError('Downloaded photo ${photo.id} is empty');
+        }
       } catch (e, st) {
         primaryError = e;
         primaryStack = st;
@@ -1930,12 +1944,17 @@ class SyncService {
           resolvedRef != null && resolvedRef.fullPath == canonicalRef.fullPath;
       if (!sameAsPrimary) {
         try {
-          data = await _fetchStorageBytes(canonicalRef, photo.id);
-          if (data != null) {
+          final fetched = await _fetchStorageBytes(canonicalRef, photo.id);
+          if (fetched != null && fetched.isNotEmpty) {
+            data = fetched;
             resolvedRef = canonicalRef;
             usedCanonicalFallback = true;
             primaryError = null;
             primaryStack = null;
+          } else if (fetched != null) {
+            primaryError ??= StateError(
+              'Downloaded photo ${photo.id} is empty',
+            );
           }
         } on FirebaseException catch (e, st) {
           if (e.code == 'object-not-found' && isProbe) {
@@ -1957,7 +1976,7 @@ class SyncService {
       }
     }
 
-    if (data == null) {
+    if (data == null || data.isEmpty) {
       if (primaryError != null) {
         unawaited(
           _telemetry.recordNonFatal(

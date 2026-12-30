@@ -241,20 +241,43 @@ class PhotoEncryptionService {
     return decryptIfEncrypted(raw);
   }
 
-  /// Returns true when [file] exists and is either legacy plaintext or a `PTE1`
-  /// file whose HMAC-SHA256 tag verifies under the active key.
+  /// Returns true when [file] exists, is non-empty, and is either legacy
+  /// plaintext or a `PTE1` file with non-empty plaintext whose HMAC-SHA256 tag
+  /// verifies under the active key.
   ///
-  /// Used by `SyncService` so an encrypted photo left behind from another key
-  /// (or truncated on disk) is treated as missing and re-downloaded from Cloud
-  /// Storage rather than left broken on screen.
-  bool canReadFileSync(File file) {
-    if (!file.existsSync()) return false;
+  /// Used by `SyncService`, `PhotoPaths`, and `PhotoHealthService` so a 0-byte
+  /// file or an encrypted photo left behind from another key (or truncated on
+  /// disk) is treated as unreadable and healed from Cloud Storage rather than
+  /// left broken on screen.
+  bool canReadFileSync(File file) => _canReadFileWithMacKeySync(file, _macKey);
+
+  /// Verifies readability of [files] off the UI isolate via [compute] so
+  /// startup and post-sync health checks never stall rendering on large
+  /// encrypted libraries.
+  Future<List<bool>> canReadFiles(List<File> files) async {
+    if (files.isEmpty) return const [];
+    final paths = [for (final file in files) file.path];
+    final macKey = _macKey == null ? null : Uint8List.fromList(_macKey!);
+    return compute(_verifyFilesReadableInIsolate, (
+      paths: paths,
+      macKey: macKey,
+    ));
+  }
+
+  static bool _canReadFileWithMacKeySync(File file, Uint8List? macKey) {
+    try {
+      final stat = file.statSync();
+      if (stat.type != FileSystemEntityType.file || stat.size == 0) {
+        return false;
+      }
+    } on FileSystemException {
+      return false;
+    }
     if (!isEncryptedFileSync(file)) return true;
-    final macKey = _macKey;
     if (macKey == null) return false;
     try {
       final data = file.readAsBytesSync();
-      if (data.length < overheadLength) return false;
+      if (data.length <= overheadLength) return false;
       final payloadEnd = data.length - tagLength;
       final expectedTag = Hmac(
         sha256,
@@ -533,4 +556,16 @@ class PhotoEncryptionService {
     }
     return diff == 0;
   }
+}
+
+List<bool> _verifyFilesReadableInIsolate(
+  ({List<String> paths, Uint8List? macKey}) args,
+) {
+  return [
+    for (final path in args.paths)
+      PhotoEncryptionService._canReadFileWithMacKeySync(
+        File(path),
+        args.macKey,
+      ),
+  ];
 }
