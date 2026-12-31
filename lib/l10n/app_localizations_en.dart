@@ -735,7 +735,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get transferExplanationAndroid =>
-      'Pottery kept only on this phone stays on this phone: the app keeps its data out of Android backups and phone-to-phone transfers, so it can\'t be moved to a new phone. Signing in backs it up to your account instead, and it comes back by signing in on the new phone.';
+      'Pottery kept only on this phone stays out of Android backups and phone-to-phone transfers. Export a portable backup archive or sign in to move your journal to a new phone.';
 
   @override
   String get setTransferPassphrase => 'Set transfer passphrase';
@@ -933,7 +933,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bannerLocalOnlyMessage =>
-      'Photos are stored on this phone only. Sign in to enable cloud backup.';
+      'Photos are stored on this phone only. Set up backup to protect them.';
 
   @override
   String get bannerBackupSetupAction => 'Set Up';
@@ -990,4 +990,223 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get backupErrorGeneric =>
       'Backup couldn\'t finish. Try again in a moment.';
+
+  @override
+  String get localBackupConsentTitle => 'Back up your pottery journal';
+
+  @override
+  String get localBackupConsentIosBody =>
+      'Keep automatic copies of your full-size photos and notes in your personal iCloud Drive, or save a portable backup file yourself.';
+
+  @override
+  String get localBackupConsentAndroidBody =>
+      'Local-only journals stay on this phone only. Save a portable backup archive to Google Drive or another safe location, or sign in to use cloud sync.';
+
+  @override
+  String get localBackupOfflineLimitNote =>
+      'iCloud Drive copies are protected by your Apple iCloud account (not this device\'s key). Permanently deleting an item or deleting all data removes it from your iCloud Drive backup immediately. When offline, new photos wait for a connection and are not yet protected against phone loss.';
+
+  @override
+  String get localBackupPassphraseHint =>
+      'You can also set an iOS Transfer Passphrase in Settings to unlock an iCloud or Finder phone backup on a new iPhone.';
+
+  @override
+  String get localBackupUnencryptedExportTitle => 'Export unencrypted backup?';
+
+  @override
+  String get localBackupUnencryptedExportMessage =>
+      'Portable backup archives are saved as unencrypted .zip files so you always own your data. Protect the file where you store it — deleting items in Potter Journal will not delete archives you saved elsewhere.';
+
+  @override
+  String get localBackupExportAction => 'Export Archive';
+
+  @override
+  String portableArchiveExportSuccessWithSkipped(
+    int pieces,
+    int photos,
+    int skipped,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      pieces,
+      locale: localeName,
+      other: 'Exported $pieces pieces',
+      one: 'Exported 1 piece',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      photos,
+      locale: localeName,
+      other: '$photos photos',
+      one: '1 photo',
+    );
+    return '$_temp0, $_temp1 ($skipped unreadable skipped)';
+  }
+
+  @override
+  String get icloudVaultTurnOff => 'Turn Off';
+
+  @override
+  String get icloudVaultTurnOffConfirmTitle => 'Turn off iCloud Drive backup?';
+
+  @override
+  String get icloudVaultTurnOffConfirmMessage =>
+      'New photos will stay on this phone only and will not be backed up automatically. Existing files already in your iCloud Drive are kept until you delete them.';
+
+  @override
+  String get icloudVaultErrorEmptyOverwrite =>
+      'This phone has no pieces yet, while an older backup exists in iCloud Drive. Restore from iCloud Drive instead of overwriting it.';
+
+  @override
+  String get icloudVaultErrorUnreadable =>
+      'One or more photos on this phone could not be read and were not backed up to iCloud Drive.';
+
+  @override
+  String get androidLocalOnlyBackupSubtitle =>
+      'Not backed up automatically. Export a portable backup archive below or sign in.';
+
+  @override
+  String get portableArchiveErrorCorrupt =>
+      'That backup file is damaged or not a valid Potter Journal backup.';
+
+  @override
+  String get portableArchiveErrorChecksum =>
+      'That backup failed verification because a photo or file was modified or incomplete.';
+
+  @override
+  String get portableArchiveErrorVersion =>
+      'That backup was created by a newer version of Potter Journal.';
+
+  @override
+  String get portableArchiveErrorMissing =>
+      'No Potter Journal backup was found at that location.';
+
+  @override
+  String get portableArchiveErrorGeneric =>
+      'Could not restore backup. Try again or choose another archive.';
+
+  @override
+  String get localBackupDeclineWarning =>
+      'Keeping photos on this phone only means they are permanently unrecoverable if this phone is lost, reset, or uninstalled.';
+
+  @override
+  String get localBackupEnableICloud => 'Turn on iCloud Drive backup';
+
+  @override
+  String get localBackupKeepOnPhoneOnly => 'Keep on this phone only';
+
+  @override
+  String get icloudVaultTitle => 'iCloud Drive backup';
+
+  @override
+  String get icloudVaultNotBackedUp => 'Not backed up';
+
+  @override
+  String get icloudVaultDeclinedSubtitle =>
+      'Kept on this phone only. Permanently lost if this phone is lost, reset, or uninstalled.';
+
+  @override
+  String get icloudVaultUnsetSubtitle =>
+      'Photos stay on this phone only until you turn on iCloud Drive backup or export an archive.';
+
+  @override
+  String get icloudVaultSyncing => 'Backing up to iCloud Drive...';
+
+  @override
+  String icloudVaultBackedUpCount(int backedUp, int total) {
+    return '$backedUp of $total photos backed up to iCloud Drive';
+  }
+
+  @override
+  String get icloudVaultOfflineWaiting =>
+      'Waiting for connection — not yet protected against phone loss';
+
+  @override
+  String get icloudVaultErrorDisabled =>
+      'iCloud Drive is turned off on this device. Enable iCloud Drive in iOS Settings to back up.';
+
+  @override
+  String get icloudVaultErrorQuota =>
+      'Your iCloud storage is full. Free up space to continue backing up.';
+
+  @override
+  String get icloudVaultErrorGeneric =>
+      'iCloud Drive backup couldn\'t finish. Try again in a moment.';
+
+  @override
+  String get icloudVaultBackUpNow => 'Back Up Now';
+
+  @override
+  String get icloudVaultSetUp => 'Set Up';
+
+  @override
+  String get icloudVaultRestoreTitle => 'Restore from iCloud Drive';
+
+  @override
+  String get icloudVaultRestoreSubtitle =>
+      'Restore pieces and full-size photos from your iCloud Drive backup';
+
+  @override
+  String get portableArchiveExportTitle => 'Export backup archive';
+
+  @override
+  String get portableArchiveExportSubtitle =>
+      'Save a portable .zip copy of your journal and full-size photos';
+
+  @override
+  String get portableArchiveRestoreTitle => 'Restore from backup archive';
+
+  @override
+  String get portableArchiveRestoreSubtitle =>
+      'Import pieces and photos from a saved .zip backup';
+
+  @override
+  String portableArchiveExportSuccess(int pieces, int photos) {
+    String _temp0 = intl.Intl.pluralLogic(
+      pieces,
+      locale: localeName,
+      other: 'Exported $pieces pieces',
+      one: 'Exported 1 piece',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      photos,
+      locale: localeName,
+      other: '$photos photos',
+      one: '1 photo',
+    );
+    return '$_temp0 and $_temp1';
+  }
+
+  @override
+  String portableArchiveRestoreSuccess(int pieces, int photos) {
+    String _temp0 = intl.Intl.pluralLogic(
+      pieces,
+      locale: localeName,
+      other: 'Restored $pieces pieces',
+      one: 'Restored 1 piece',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      photos,
+      locale: localeName,
+      other: '$photos photos',
+      one: '1 photo',
+    );
+    return '$_temp0 and $_temp1';
+  }
+
+  @override
+  String get portableArchiveSignedInConfirmTitle =>
+      'Restore into signed-in account?';
+
+  @override
+  String get portableArchiveSignedInConfirmMessage =>
+      'This device is signed in to an account. Restoring an archive will add its pieces and photos to this account and sync them to the cloud.';
+
+  @override
+  String get portableArchiveRestoreRefusedLocked =>
+      'This device is locked to another account and cannot restore an archive.';
+
+  @override
+  String get portableArchiveExportFailed => 'Could not export backup archive.';
+
+  @override
+  String get bannerICloudErrorMessage => 'iCloud Drive backup needs attention.';
 }

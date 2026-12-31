@@ -13,12 +13,14 @@ import 'package:pottery_tracker/app.dart';
 import 'package:pottery_tracker/database/database.dart';
 import 'package:pottery_tracker/providers/auth_provider.dart';
 import 'package:pottery_tracker/providers/database_provider.dart';
+import 'package:pottery_tracker/providers/local_backup_provider.dart';
 import 'package:pottery_tracker/providers/orphan_photo_sweeper_provider.dart';
 import 'package:pottery_tracker/providers/photo_paths_provider.dart';
 import 'package:pottery_tracker/providers/piece_writer_provider.dart';
 import 'package:pottery_tracker/providers/splash_provider.dart';
 import 'package:pottery_tracker/providers/sync_provider.dart';
 import 'package:pottery_tracker/router/app_router.dart';
+import 'package:pottery_tracker/services/icloud_vault_service.dart';
 import 'package:pottery_tracker/services/image_service.dart';
 import 'package:pottery_tracker/services/orphan_photo_sweeper.dart';
 import 'package:pottery_tracker/services/photo_paths.dart';
@@ -493,4 +495,146 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'PotteryTrackerApp skips _syncICloudVaultIfLocalOnly when auth is unknown, sweeper is paused, or pendingWipeKey is set',
+    (tester) async {
+      final testRouter = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
+        ],
+      );
+
+      // 1. AuthStatus.unknown skips iCloud vault sync.
+      final unknownVault = _RecordingLocalBackupNotifier();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(OrphanPhotoSweeper()),
+            pieceWriterProvider.overrideWithValue(_RecordingPieceWriter()),
+            localBackupStateProvider.overrideWith((ref) => unknownVault),
+            localDataOwnerProvider.overrideWith((_) => null),
+            deviceLockedProvider.overrideWithValue(false),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.unknown),
+              ),
+            ),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(unknownVault.syncIfEnabledCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // 2. Paused sweeper skips iCloud vault sync.
+      final sweeper = OrphanPhotoSweeper();
+      final pausedVault = _RecordingLocalBackupNotifier();
+      final releasePause = Completer<void>();
+      final pauseFuture = sweeper.pauseDuring(() => releasePause.future);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(sweeper),
+            pieceWriterProvider.overrideWithValue(_RecordingPieceWriter()),
+            localBackupStateProvider.overrideWith((ref) => pausedVault),
+            localDataOwnerProvider.overrideWith((_) => null),
+            deviceLockedProvider.overrideWithValue(false),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: null),
+              ),
+            ),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(pausedVault.syncIfEnabledCalls, 0);
+      releasePause.complete();
+      await pauseFuture;
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // 3. pendingWipeKey == true skips iCloud vault sync.
+      SharedPreferences.setMockInitialValues({
+        SyncNotifier.pendingWipeKey: true,
+      });
+      final pendingWipeVault = _RecordingLocalBackupNotifier();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            photoPathsProvider.overrideWithValue(photoPaths),
+            orphanPhotoSweeperProvider.overrideWithValue(OrphanPhotoSweeper()),
+            pieceWriterProvider.overrideWithValue(_RecordingPieceWriter()),
+            localBackupStateProvider.overrideWith((ref) => pendingWipeVault),
+            localDataOwnerProvider.overrideWith((_) => null),
+            deviceLockedProvider.overrideWithValue(false),
+            splashCompleteProvider.overrideWith((_) => true),
+            routerProvider.overrideWithValue(testRouter),
+            authProvider.overrideWith(
+              (_) => AuthNotifier.withState(
+                const AuthState(status: AuthStatus.authenticated, uid: null),
+              ),
+            ),
+          ],
+          child: const PotteryTrackerApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(pendingWipeVault.syncIfEnabledCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}
+
+class _RecordingLocalBackupNotifier extends LocalBackupNotifier {
+  _RecordingLocalBackupNotifier() : super(_DummyRef());
+
+  int syncIfEnabledCalls = 0;
+
+  @override
+  Future<void> refreshFromPrefs() async {}
+
+  @override
+  Future<ICloudVaultSyncResult> syncICloudVaultIfEnabled() async {
+    syncIfEnabledCalls++;
+    return const ICloudVaultSyncResult(
+      succeeded: true,
+      backedUpPhotos: 0,
+      totalPhotos: 0,
+    );
+  }
+}
+
+class _DummyRef implements Ref {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

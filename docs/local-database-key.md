@@ -106,8 +106,9 @@ the key protected by something the user knows, (c) a one-time warning only — t
 - (c) alone does not meet the ruling: a warned user still loses the database. The explanation
   lives permanently in Settings › *Moving to a new phone*, next to where the passphrase is set;
   there is no one-time dialog.
-- (a) is the largest surface (a portable format including photos, share-sheet export, import
-  parsing) and solves a different problem; it can be added later without touching this design.
+- (a) Portable Backup Archive export/import (`.zip` with `manifest.json`, `journal_backup_v1.json`,
+  and sanitized full-size JPEGs via iOS Files / Android SAF) has since shipped alongside **(b)**
+  without touching this key-wrap design.
 - (b) is the smallest change that keeps the ruling's promise and adds **no dependency**: the wrap
   is SQLCipher itself. `TransferKeyBackup` writes a second SQLCipher database,
   `Documents/pottery_tracker_transfer_key.db`, holding one row with the database key, keyed with the
@@ -173,10 +174,11 @@ read error is a keychain state, not a verdict on the item. The screen says it in
 terms — nothing was restored from a backup there, so its copy names the key this phone's secure
 hardware no longer reads, and it never offers the passphrase.
 
-The passphrase tile is behind `Platform.isIOS`; on Android the *Moving to a new phone* section
-states plainly that pottery kept only on this phone does not move, and that signing in is what
-carries it. Opting the files into Android backup was considered and declined: it would reopen
-the vector the manifest closes, for a path Android users have never had.
+The passphrase tile is behind `defaultTargetPlatform == TargetPlatform.iOS`; on Android the
+*Moving to a new phone* section states plainly that pottery kept only on this phone does not move
+automatically in Android backups, and directs users to export a Portable Backup Archive or sign in
+before switching phones. Opting the files into Android backup was considered and declined: it would
+reopen the vector the manifest closes, for a path Android users have never had.
 
 ## Deliberately not changed
 

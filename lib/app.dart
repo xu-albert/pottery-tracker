@@ -8,6 +8,7 @@ import 'l10n/app_localizations.dart';
 import 'core/theme/app_theme.dart';
 import 'providers/auth_provider.dart';
 import 'providers/database_provider.dart';
+import 'providers/local_backup_provider.dart';
 import 'providers/orphan_photo_sweeper_provider.dart';
 import 'providers/photo_paths_provider.dart';
 import 'providers/piece_writer_provider.dart';
@@ -54,13 +55,42 @@ class _PotteryTrackerAppState extends ConsumerState<PotteryTrackerApp>
       unawaited(_retryPendingOrphanSweep());
       unawaited(_retryPendingPhotoUploads());
       unawaited(_purgeExpiredTrash());
+      unawaited(_syncICloudVaultIfLocalOnly());
     }
+  }
+
+  Future<void> _syncICloudVaultIfLocalOnly() async {
+    if (!mounted) return;
+    final sweeper = ref.read(orphanPhotoSweeperProvider);
+    if (sweeper.isPaused || ref.read(deviceLockedProvider)) return;
+    final auth = ref.read(authProvider);
+    if (auth.status != AuthStatus.authenticated ||
+        auth.isSignedIn ||
+        ref.read(localDataOwnerProvider) != null) {
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted ||
+        sweeper.isPaused ||
+        ref.read(deviceLockedProvider) ||
+        ref.read(authProvider).status != AuthStatus.authenticated ||
+        ref.read(authProvider).isSignedIn ||
+        ref.read(localDataOwnerProvider) != null ||
+        prefs.getBool(SyncNotifier.pendingWipeKey) == true) {
+      return;
+    }
+    await ref
+        .read(localBackupStateProvider.notifier)
+        .syncICloudVaultIfEnabled();
   }
 
   Future<void> _runStartupTrashPurge() async {
     if (_didStartupTrashPurge) return;
     final ran = await _purgeExpiredTrash();
-    if (ran) _didStartupTrashPurge = true;
+    if (ran) {
+      _didStartupTrashPurge = true;
+      unawaited(_syncICloudVaultIfLocalOnly());
+    }
   }
 
   Future<void> _retryPendingPhotoUploads() async {

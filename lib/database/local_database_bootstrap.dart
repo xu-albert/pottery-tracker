@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/auth_provider.dart' show AuthNotifier;
 import '../providers/sync_provider.dart' show SyncNotifier;
 import '../services/encryption_key_service.dart';
+import '../services/icloud_vault_service.dart';
 import '../services/orphan_photo_sweeper.dart';
 import '../services/sync_queue.dart';
 import '../services/sync_service.dart';
@@ -351,6 +352,7 @@ class LocalDatabaseBootstrap {
     await _prefs.remove(SyncService.localDataOwnerKey);
     await _prefs.remove(SyncService.deviceContestedKey);
     await _prefs.remove(SyncQueue.storageKey);
+    await ICloudVaultService.clearPreferences(_prefs);
     final watermarks = _prefs
         .getKeys()
         .where((k) => k.startsWith(SyncService.lastPulledAtPrefix))

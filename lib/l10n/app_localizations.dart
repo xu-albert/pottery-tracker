@@ -1369,7 +1369,7 @@ abstract class AppLocalizations {
   /// Settings statement on Android, where the app opts out of backups and device transfers so there is no transfer passphrase; says plainly that local-only pottery does not move
   ///
   /// In en, this message translates to:
-  /// **'Pottery kept only on this phone stays on this phone: the app keeps its data out of Android backups and phone-to-phone transfers, so it can\'t be moved to a new phone. Signing in backs it up to your account instead, and it comes back by signing in on the new phone.'**
+  /// **'Pottery kept only on this phone stays out of Android backups and phone-to-phone transfers. Export a portable backup archive or sign in to move your journal to a new phone.'**
   String get transferExplanationAndroid;
 
   /// Sheet title / action when no passphrase is set
@@ -1627,7 +1627,7 @@ abstract class AppLocalizations {
   /// Compact album banner for local-only users
   ///
   /// In en, this message translates to:
-  /// **'Photos are stored on this phone only. Sign in to enable cloud backup.'**
+  /// **'Photos are stored on this phone only. Set up backup to protect them.'**
   String get bannerLocalOnlyMessage;
 
   /// Action on local-only backup setup banner
@@ -1713,6 +1713,298 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Backup couldn\'t finish. Try again in a moment.'**
   String get backupErrorGeneric;
+
+  /// Title of the opt-in local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Back up your pottery journal'**
+  String get localBackupConsentTitle;
+
+  /// Intro text on iOS local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Keep automatic copies of your full-size photos and notes in your personal iCloud Drive, or save a portable backup file yourself.'**
+  String get localBackupConsentIosBody;
+
+  /// Intro text on Android local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Local-only journals stay on this phone only. Save a portable backup archive to Google Drive or another safe location, or sign in to use cloud sync.'**
+  String get localBackupConsentAndroidBody;
+
+  /// Explains iCloud encryption, deletion semantics, and offline waiting limit in consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive copies are protected by your Apple iCloud account (not this device\'s key). Permanently deleting an item or deleting all data removes it from your iCloud Drive backup immediately. When offline, new photos wait for a connection and are not yet protected against phone loss.'**
+  String get localBackupOfflineLimitNote;
+
+  /// Guided iOS Transfer Passphrase note on local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'You can also set an iOS Transfer Passphrase in Settings to unlock an iCloud or Finder phone backup on a new iPhone.'**
+  String get localBackupPassphraseHint;
+
+  /// Confirmation title before exporting an unencrypted portable .zip archive
+  ///
+  /// In en, this message translates to:
+  /// **'Export unencrypted backup?'**
+  String get localBackupUnencryptedExportTitle;
+
+  /// Disclosure before exporting an unencrypted portable .zip archive
+  ///
+  /// In en, this message translates to:
+  /// **'Portable backup archives are saved as unencrypted .zip files so you always own your data. Protect the file where you store it — deleting items in Potter Journal will not delete archives you saved elsewhere.'**
+  String get localBackupUnencryptedExportMessage;
+
+  /// Confirm action in unencrypted archive export dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Export Archive'**
+  String get localBackupExportAction;
+
+  /// Toast after exporting a portable backup archive when some photos were unreadable
+  ///
+  /// In en, this message translates to:
+  /// **'{pieces, plural, =1{Exported 1 piece} other{Exported {pieces} pieces}}, {photos, plural, =1{1 photo} other{{photos} photos}} ({skipped} unreadable skipped)'**
+  String portableArchiveExportSuccessWithSkipped(
+    int pieces,
+    int photos,
+    int skipped,
+  );
+
+  /// Button to turn off automatic iCloud Drive backup
+  ///
+  /// In en, this message translates to:
+  /// **'Turn Off'**
+  String get icloudVaultTurnOff;
+
+  /// Confirmation title before turning off automatic iCloud Drive backup
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off iCloud Drive backup?'**
+  String get icloudVaultTurnOffConfirmTitle;
+
+  /// Confirmation message before turning off automatic iCloud Drive backup
+  ///
+  /// In en, this message translates to:
+  /// **'New photos will stay on this phone only and will not be backed up automatically. Existing files already in your iCloud Drive are kept until you delete them.'**
+  String get icloudVaultTurnOffConfirmMessage;
+
+  /// Error when empty local DB refuses to overwrite a non-empty iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'This phone has no pieces yet, while an older backup exists in iCloud Drive. Restore from iCloud Drive instead of overwriting it.'**
+  String get icloudVaultErrorEmptyOverwrite;
+
+  /// Error when local photos are unreadable during iCloud vault sync
+  ///
+  /// In en, this message translates to:
+  /// **'One or more photos on this phone could not be read and were not backed up to iCloud Drive.'**
+  String get icloudVaultErrorUnreadable;
+
+  /// Concise subtitle for local-only Android backup status
+  ///
+  /// In en, this message translates to:
+  /// **'Not backed up automatically. Export a portable backup archive below or sign in.'**
+  String get androidLocalOnlyBackupSubtitle;
+
+  /// Plain-English restore error for corrupt zip or invalid metadata
+  ///
+  /// In en, this message translates to:
+  /// **'That backup file is damaged or not a valid Potter Journal backup.'**
+  String get portableArchiveErrorCorrupt;
+
+  /// Plain-English restore error for SHA-256 checksum mismatch
+  ///
+  /// In en, this message translates to:
+  /// **'That backup failed verification because a photo or file was modified or incomplete.'**
+  String get portableArchiveErrorChecksum;
+
+  /// Plain-English restore error for unsupported backup schema version
+  ///
+  /// In en, this message translates to:
+  /// **'That backup was created by a newer version of Potter Journal.'**
+  String get portableArchiveErrorVersion;
+
+  /// Plain-English restore error when archive or iCloud vault is missing
+  ///
+  /// In en, this message translates to:
+  /// **'No Potter Journal backup was found at that location.'**
+  String get portableArchiveErrorMissing;
+
+  /// Plain-English generic restore error
+  ///
+  /// In en, this message translates to:
+  /// **'Could not restore backup. Try again or choose another archive.'**
+  String get portableArchiveErrorGeneric;
+
+  /// Explains declined-backup risk in consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Keeping photos on this phone only means they are permanently unrecoverable if this phone is lost, reset, or uninstalled.'**
+  String get localBackupDeclineWarning;
+
+  /// Primary action to opt into automatic iCloud Drive vault on iOS
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on iCloud Drive backup'**
+  String get localBackupEnableICloud;
+
+  /// Decline action on local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Keep on this phone only'**
+  String get localBackupKeepOnPhoneOnly;
+
+  /// Settings tile title for local-only iOS iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive backup'**
+  String get icloudVaultTitle;
+
+  /// Status when local-only user has not enabled or has declined backup
+  ///
+  /// In en, this message translates to:
+  /// **'Not backed up'**
+  String get icloudVaultNotBackedUp;
+
+  /// Subtitle when user explicitly chose Keep on this phone only
+  ///
+  /// In en, this message translates to:
+  /// **'Kept on this phone only. Permanently lost if this phone is lost, reset, or uninstalled.'**
+  String get icloudVaultDeclinedSubtitle;
+
+  /// Subtitle before user makes a local backup choice
+  ///
+  /// In en, this message translates to:
+  /// **'Photos stay on this phone only until you turn on iCloud Drive backup or export an archive.'**
+  String get icloudVaultUnsetSubtitle;
+
+  /// Status while iCloud Drive vault sync is running
+  ///
+  /// In en, this message translates to:
+  /// **'Backing up to iCloud Drive...'**
+  String get icloudVaultSyncing;
+
+  /// Exact photo count backed up to iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'{backedUp} of {total} photos backed up to iCloud Drive'**
+  String icloudVaultBackedUpCount(int backedUp, int total);
+
+  /// Honest offline waiting status for iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for connection — not yet protected against phone loss'**
+  String get icloudVaultOfflineWaiting;
+
+  /// Error when iCloud Drive is disabled on iOS
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive is turned off on this device. Enable iCloud Drive in iOS Settings to back up.'**
+  String get icloudVaultErrorDisabled;
+
+  /// Error when iCloud storage quota is exceeded
+  ///
+  /// In en, this message translates to:
+  /// **'Your iCloud storage is full. Free up space to continue backing up.'**
+  String get icloudVaultErrorQuota;
+
+  /// Generic error for iCloud Drive backup
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive backup couldn\'t finish. Try again in a moment.'**
+  String get icloudVaultErrorGeneric;
+
+  /// Button to trigger immediate iCloud Drive vault sync
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Now'**
+  String get icloudVaultBackUpNow;
+
+  /// Button to open local backup consent sheet
+  ///
+  /// In en, this message translates to:
+  /// **'Set Up'**
+  String get icloudVaultSetUp;
+
+  /// Settings tile to restore local-only journal from iCloud Drive vault
+  ///
+  /// In en, this message translates to:
+  /// **'Restore from iCloud Drive'**
+  String get icloudVaultRestoreTitle;
+
+  /// Subtitle for Restore from iCloud Drive tile
+  ///
+  /// In en, this message translates to:
+  /// **'Restore pieces and full-size photos from your iCloud Drive backup'**
+  String get icloudVaultRestoreSubtitle;
+
+  /// Settings tile to export an open .zip backup archive
+  ///
+  /// In en, this message translates to:
+  /// **'Export backup archive'**
+  String get portableArchiveExportTitle;
+
+  /// Subtitle for Export backup archive tile
+  ///
+  /// In en, this message translates to:
+  /// **'Save a portable .zip copy of your journal and full-size photos'**
+  String get portableArchiveExportSubtitle;
+
+  /// Settings tile to import an open .zip backup archive
+  ///
+  /// In en, this message translates to:
+  /// **'Restore from backup archive'**
+  String get portableArchiveRestoreTitle;
+
+  /// Subtitle for Restore from backup archive tile
+  ///
+  /// In en, this message translates to:
+  /// **'Import pieces and photos from a saved .zip backup'**
+  String get portableArchiveRestoreSubtitle;
+
+  /// Toast after exporting a portable backup archive
+  ///
+  /// In en, this message translates to:
+  /// **'{pieces, plural, =1{Exported 1 piece} other{Exported {pieces} pieces}} and {photos, plural, =1{1 photo} other{{photos} photos}}'**
+  String portableArchiveExportSuccess(int pieces, int photos);
+
+  /// Toast after restoring a portable backup archive or iCloud vault
+  ///
+  /// In en, this message translates to:
+  /// **'{pieces, plural, =1{Restored 1 piece} other{Restored {pieces} pieces}} and {photos, plural, =1{1 photo} other{{photos} photos}}'**
+  String portableArchiveRestoreSuccess(int pieces, int photos);
+
+  /// Confirmation title before restoring an archive into an already signed-in account
+  ///
+  /// In en, this message translates to:
+  /// **'Restore into signed-in account?'**
+  String get portableArchiveSignedInConfirmTitle;
+
+  /// Confirmation message before restoring an archive into a signed-in account
+  ///
+  /// In en, this message translates to:
+  /// **'This device is signed in to an account. Restoring an archive will add its pieces and photos to this account and sync them to the cloud.'**
+  String get portableArchiveSignedInConfirmMessage;
+
+  /// Error when archive restore is refused on a foreign-locked device
+  ///
+  /// In en, this message translates to:
+  /// **'This device is locked to another account and cannot restore an archive.'**
+  String get portableArchiveRestoreRefusedLocked;
+
+  /// Error toast when archive export fails
+  ///
+  /// In en, this message translates to:
+  /// **'Could not export backup archive.'**
+  String get portableArchiveExportFailed;
+
+  /// Album banner when local-only iCloud Drive backup has an error
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud Drive backup needs attention.'**
+  String get bannerICloudErrorMessage;
 }
 
 class _AppLocalizationsDelegate

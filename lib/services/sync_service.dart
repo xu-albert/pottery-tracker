@@ -15,6 +15,7 @@ import '../database/database.dart';
 import '../database/transfer_key_backup.dart';
 import '../widgets/encrypted_file_image.dart';
 import 'encryption_key_service.dart';
+import 'icloud_vault_service.dart';
 import 'image_service.dart' show CompressFunction;
 import 'orphan_photo_sweeper.dart';
 import 'photo_encryption_service.dart';
@@ -416,6 +417,7 @@ class SyncService {
     await prefs.remove(OrphanPhotoSweeper.deferSweepUntilSyncKey);
     await prefs.remove(zeroPhotoPullWarningKey);
     await prefs.remove(localBackupBannerDismissedKey);
+    await ICloudVaultService.clearPreferences(prefs);
 
     // Raised last, so everything that could be cleared has been: the wipe is
     // best-effort, the *reporting* is not. The confirmation the user answered

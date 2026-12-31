@@ -26,6 +26,7 @@ import 'providers/sync_provider.dart';
 import 'providers/pieces_provider.dart';
 import 'providers/transfer_provider.dart';
 import 'services/encryption_key_service.dart';
+import 'services/icloud_vault_service.dart';
 import 'services/orphan_photo_sweeper.dart';
 import 'services/photo_encryption_service.dart';
 import 'services/photo_health_service.dart';
@@ -287,9 +288,16 @@ Future<PhotoHealthSnapshot?> reportStartupPhotoHealth({
       : null;
   final emitUnrecoverableOnStartup =
       !hasUid && !hasLocalOwner && !deviceContested && !pendingWipe;
+  final localChoice = LocalBackupChoice.fromStorage(
+    prefs.getString(ICloudVaultService.localBackupChoiceKey),
+  );
   final backupMode = hasUid
       ? 'cloud'
-      : (hasLocalOwner ? 'signed_out_owner' : 'local_only');
+      : (hasLocalOwner
+            ? 'signed_out_owner'
+            : (localChoice == LocalBackupChoice.icloudVault
+                  ? 'icloud_vault'
+                  : 'local_only'));
 
   return service.report(
     db: db,
